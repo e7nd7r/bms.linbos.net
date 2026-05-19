@@ -1,0 +1,19 @@
+[package]
+name = "bms-core"
+description = "Generic bounded context: taxonomy, people, projects, media, references, localities."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "bms_core"
+path = "src/lib.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

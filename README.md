@@ -18,7 +18,42 @@ endpoints for media/ops).
 
 ## Status
 
-🚧 Pre-implementation. Architecture is being defined in `docs/designs/`.
+🏗️ **Phase A — Scaffold** (`[EPIC001-F1]`). Cargo workspace + `serve|migrate`
+CLI stubs in place; no domain logic yet. Build roadmap A→E in DES-001 §Build.
+
+## Workspace layout
+
+Pragmatic layered modular monolith (DES-001) — one crate per bounded context,
+one-way dependency `entomology → core`; `app` is the thin front door.
+
+```
+crates/
+  core/         bms-core        generic context (taxonomy, people, projects, media, …)
+  entomology/   bms-entomology  extension context (specimens, collections, determinations)
+  app/          bms-app (bin: bms)  CLI front door: `serve` (API) + `migrate` (ETL)
+```
+
+Each context crate uses the same intent folders:
+`domain/ repositories/ infra/ actions/ api/{graphql,rest}`.
+
+## Development
+
+Prerequisites: Rust (stable, see `rust-toolchain.toml`), Docker + Compose.
+
+```bash
+cp .env.example .env          # local dev config (gitignored)
+docker compose up -d          # Neo4j CE (7474/7687) + MinIO (9000/9001)
+
+cargo build --workspace       # builds green; no domain logic in Phase A
+cargo run -p bms-app -- serve     # no-op stub (API arrives Phase C)
+cargo run -p bms-app -- migrate   # no-op stub (ETL arrives Phase B)
+
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+CI (`.github/workflows/ci.yml`) runs fmt + clippy + build + test on every PR.
+`main` is branch-protected — all changes flow through pull requests.
 
 ## Documentation
 
