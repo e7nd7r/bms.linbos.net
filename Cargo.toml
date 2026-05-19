@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/entomology", "crates/app"]
+
+# Shared package metadata. Per DES-001: pragmatic layered modular monolith,
+# one crate per bounded context (`core` generic, `entomology` extends it
+# one-way), `app` is the thin front door.
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.91"
+license = "UNLICENSED"
+authors = ["Esteban Dorador"]
+repository = "https://github.com/e7nd7r/bms.linbos.net"
+
+[workspace.dependencies]
+# Internal crates (one-way dependency: entomology -> core -> {}).
+bms-core = { path = "crates/core" }
+bms-entomology = { path = "crates/entomology" }
+
+# Third-party (pinned at the workspace root so all crates share versions).
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Deny most clippy nags workspace-wide; CI runs `clippy -D warnings`.
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

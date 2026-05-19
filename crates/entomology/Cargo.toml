@@ -1,0 +1,20 @@
+[package]
+name = "bms-entomology"
+description = "Entomology extension context: collections, specimens, determinations. Extends bms-core (one-way)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "bms_entomology"
+path = "src/lib.rs"
+
+[dependencies]
+bms-core.workspace = true
+
+[lints]
+workspace = true
