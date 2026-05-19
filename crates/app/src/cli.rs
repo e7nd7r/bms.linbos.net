@@ -4,7 +4,7 @@
 //! targeted REST); `migrate` is the **disposable** MySQL→Neo4j + media→S3 ETL.
 //! Phase A: both are no-op stubs.
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -21,6 +21,20 @@ pub struct Cli {
 pub enum Command {
     /// Run the API server (axum; async-graphql + targeted REST). Phase A: stub.
     Serve,
-    /// Run the disposable migration ETL (MySQL→Neo4j + media→S3). Phase A: stub.
-    Migrate,
+    /// Run the disposable migration ETL (MySQL→Neo4j). Idempotent; staging.
+    Migrate {
+        /// Which concern to project (DES-002 order).
+        #[arg(value_enum, default_value_t = Concern::All)]
+        concern: Concern,
+    },
+}
+
+/// Migration concerns, in DES-002 ETL order. Only `taxonomy` is implemented
+/// so far (EPIC001-F2-02); the rest land as the ETL iterates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Concern {
+    /// Run every implemented concern in order.
+    All,
+    /// `_kingdom…_specie` spine → `(:Taxon:<Rank>)` + `HAS_PARENT`.
+    Taxonomy,
 }
