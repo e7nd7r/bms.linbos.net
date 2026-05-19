@@ -1,0 +1,33 @@
+{
+  "mcpServers": {
+    "trelloui": {
+      "command": "trelloui",
+      "args": [
+        "mcp",
+        "--transport",
+        "stdio"
+      ],
+      "env": {}
+    },
+    "xray": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/Users/esteban/repos/xray",
+        "run",
+        "xray"
+      ],
+      "env": {}
+    },
+    "nvim": {
+      "command": "nvim-mcp",
+      "args": ["mcp"],
+      "env": {}
+    },
+    "ouroflux": {
+      "command": "/Users/esteban/repos/ouroflux/apps/ouroflux-cli/target/release/ouroflux",
+      "args": ["mcp", "serve"],
+      "env": {}
+    }
+  }
+}

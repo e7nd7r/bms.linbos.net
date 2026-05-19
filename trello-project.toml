@@ -1,0 +1,16 @@
+name = "bms.linbos.net"
+description = "Biodiversity Management System — graph-backed LINBOS / Cerambícidos catalog (MySQL → Neo4j, Rust)"
+
+[[boards]]
+id = "68eea85fdae5f0255085e1da"
+name = "bms.linbos.net"
+
+[vectordb]
+engine = "qdrant"
+url = "http://100.103.82.50:6334"
+distance = "cosine"
+
+[embedding]
+provider = "fastembed"
+model = "bge-small-en-v1.5-q"
+show_download_progress = true
