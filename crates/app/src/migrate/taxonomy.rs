@@ -1,26 +1,52 @@
-//! Taxonomy concern (DES-002 · Shape C). Projects the legacy
-//! `_kingdom → _phylum → _class → _order → _family → _genus → _specie`
-//! main-rank spine into `(:Taxon:<Rank>)` nodes + `(:Taxon)-[:HAS_PARENT]->`.
+//! Taxonomy concern (DES-002 · Shape C).
 //!
-//! **Scope of this slice (EPIC001-F2-02):** main-rank spine only. Optional
-//! ranks (subkingdom/…/subgenus/subspecies/variety), synonyms (`:SYNONYM_OF`),
-//! and the `Custom*` → `legacyExtra` blob land in the next iterations — DES-002
-//! is the living doc. Idempotent: keyed on `legacyRef = "<table>|<pk>"`.
+//! Projects the legacy `_kingdom…_specie` spine into `(:Taxon:<Rank>)` nodes
+//! wired by `(:Taxon)-[:HAS_PARENT]->`, with:
+//!
+//! - **Optional ranks as nodes-when-present** (superkingdom…subgenus): the
+//!   denormalized optional-rank columns on each child main-rank row become
+//!   their own deduplicated nodes, inserted into the `HAS_PARENT` chain
+//!   between the main ranks.
+//! - **Synonyms** (`:SYNONYM_OF {oldName}`): direction/existence from
+//!   `_specie.ValidSpCode`, `oldName` carried verbatim from `_synonymes`.
+//!   Synonyms are kept **off** the `HAS_PARENT` spine (they attach to the
+//!   accepted name only). Chains (`A→B→C`) are collapsed to the terminal
+//!   accepted taxon and reported (DES-002 no-chains invariant).
+//! - `Custom*` / freeform columns → one `legacyExtra` JSON blob (principle 4).
+//!
+//! Staging is rebuilt deterministically each run (`DETACH DELETE :Taxon`) —
+//! disposable Stage-1 semantics; the outcome is idempotent.
+//!
+//! **Deferred (DES-002 living):** `_specie.Subspecies` / `.Variety` are the
+//! on-row trinomial suffix (not separate grouping rows); kept verbatim as
+//! `infraSubspecies` / `infraVariety` properties this slice — promoting them
+//! to subspecies/variety nodes needs a synthetic-node modeling call.
 
 use super::sink::{cypher, Sink};
 use super::source::{cell, cell_i64, Source};
 use anyhow::Result;
+use mysql_async::Row;
+use std::collections::HashMap;
 use ulid::Ulid;
 
-/// One main rank of the legacy spine.
+struct OptCol {
+    col: &'static str,
+    rank: &'static str,
+    label: &'static str,
+    ordinal: i64,
+}
+
 struct Rank {
     table: &'static str,
     rank: &'static str,
-    label: &'static str, // Neo4j secondary label (controlled vocabulary)
+    label: &'static str,
     ordinal: i64,
     pk: &'static str,
     /// (parent legacy table, FK column in *this* table) — `None` for kingdom.
     parent: Option<(&'static str, &'static str)>,
+    /// Optional ranks denormalized on this table, ascending ordinal, that sit
+    /// between the FK parent and this rank in the `HAS_PARENT` chain.
+    opts: &'static [OptCol],
 }
 
 const SPINE: &[Rank] = &[
@@ -31,6 +57,12 @@ const SPINE: &[Rank] = &[
         ordinal: 20,
         pk: "Kingdom",
         parent: None,
+        opts: &[OptCol {
+            col: "Superkingdom",
+            rank: "superkingdom",
+            label: "Superkingdom",
+            ordinal: 10,
+        }],
     },
     Rank {
         table: "_phylum",
@@ -39,6 +71,12 @@ const SPINE: &[Rank] = &[
         ordinal: 40,
         pk: "Phylum",
         parent: Some(("_kingdom", "Kingdom")),
+        opts: &[OptCol {
+            col: "Subkingdom",
+            rank: "subkingdom",
+            label: "Subkingdom",
+            ordinal: 30,
+        }],
     },
     Rank {
         table: "_class",
@@ -47,6 +85,12 @@ const SPINE: &[Rank] = &[
         ordinal: 60,
         pk: "_Class",
         parent: Some(("_phylum", "Phylum")),
+        opts: &[OptCol {
+            col: "Subphylum",
+            rank: "subphylum",
+            label: "Subphylum",
+            ordinal: 50,
+        }],
     },
     Rank {
         table: "_order",
@@ -55,6 +99,20 @@ const SPINE: &[Rank] = &[
         ordinal: 90,
         pk: "_Order",
         parent: Some(("_class", "_Class")),
+        opts: &[
+            OptCol {
+                col: "SubClass",
+                rank: "subclass",
+                label: "Subclass",
+                ordinal: 70,
+            },
+            OptCol {
+                col: "Superorder",
+                rank: "superorder",
+                label: "Superorder",
+                ordinal: 80,
+            },
+        ],
     },
     Rank {
         table: "_family",
@@ -63,6 +121,20 @@ const SPINE: &[Rank] = &[
         ordinal: 120,
         pk: "Family",
         parent: Some(("_order", "_Order")),
+        opts: &[
+            OptCol {
+                col: "Suborder",
+                rank: "suborder",
+                label: "Suborder",
+                ordinal: 100,
+            },
+            OptCol {
+                col: "Superfamily",
+                rank: "superfamily",
+                label: "Superfamily",
+                ordinal: 110,
+            },
+        ],
     },
     Rank {
         table: "_genus",
@@ -71,6 +143,20 @@ const SPINE: &[Rank] = &[
         ordinal: 150,
         pk: "Genus",
         parent: Some(("_family", "Family")),
+        opts: &[
+            OptCol {
+                col: "Subfamily",
+                rank: "subfamily",
+                label: "Subfamily",
+                ordinal: 130,
+            },
+            OptCol {
+                col: "Tribe",
+                rank: "tribe",
+                label: "Tribe",
+                ordinal: 140,
+            },
+        ],
     },
     Rank {
         table: "_specie",
@@ -79,97 +165,278 @@ const SPINE: &[Rank] = &[
         ordinal: 170,
         pk: "SpeciesCode",
         parent: Some(("_genus", "Genus")),
+        opts: &[OptCol {
+            col: "Subgenus",
+            rank: "subgenus",
+            label: "Subgenus",
+            ordinal: 160,
+        }],
     },
 ];
 
 pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     ensure_constraints(neo).await?;
+    // Deterministic rebuild of the disposable staging subgraph.
+    neo.run(cypher("MATCH (t:Taxon) DETACH DELETE t")).await?;
+
+    // (SpeciesCode -> ValidSpCode) for every species, for synonym resolution.
+    let mut valid_of: HashMap<String, String> = HashMap::new();
+    // unordered {a,b} -> oldName, from the bidirectional `_synonymes` table.
+    let mut old_name: HashMap<(String, String), bool> = HashMap::new();
+    for row in src
+        .rows("SELECT SpeciesCode, Synonyme, OldName FROM `_synonymes`")
+        .await?
+    {
+        let (Some(a), Some(b)) = (cell(&row, "SpeciesCode"), cell(&row, "Synonyme")) else {
+            continue;
+        };
+        let flag = cell_i64(&row, "OldName").unwrap_or(0) != 0;
+        old_name.insert(pair(&a, &b), flag);
+    }
 
     for r in SPINE {
         let rows = src.rows(&format!("SELECT * FROM `{}`", r.table)).await?;
         let total = rows.len();
         for row in &rows {
             let Some(pk) = cell(row, r.pk) else { continue };
-            let legacy_ref = format!("{}|{}", r.table, pk);
-            let taxon_id = Ulid::new().to_string();
+            let main_ref = format!("{}|{}", r.table, pk);
 
-            // Per-rank presentation.
-            let (canonical, scientific, authorship, status, common, published) =
-                if r.rank == "species" {
-                    let sp = cell(row, "SpeciesName").unwrap_or_else(|| pk.clone());
-                    let genus = cell(row, "Genus").unwrap_or_default();
-                    let valid = cell(row, "ValidSpCode");
-                    let status = match &valid {
-                        Some(v) if *v != pk => "synonym",
-                        _ => "accepted",
-                    };
-                    (
-                        sp.clone(),
-                        format!("{genus} {sp}").trim().to_string(),
-                        cell(row, "SpeciesAuthor").unwrap_or_default(),
-                        status.to_string(),
-                        cell(row, "CommonName").unwrap_or_default(),
-                        cell_i64(row, "Published").unwrap_or(0),
-                    )
-                } else {
-                    (
-                        pk.clone(),
-                        pk.clone(),
-                        String::new(),
-                        "accepted".into(),
-                        String::new(),
-                        -1,
-                    )
-                };
+            let is_species = r.rank == "species";
+            let valid = if is_species {
+                cell(row, "ValidSpCode")
+            } else {
+                None
+            };
+            let status = match &valid {
+                Some(v) if *v != pk => "synonym",
+                _ => "accepted",
+            };
+            if is_species {
+                valid_of.insert(pk.clone(), valid.clone().unwrap_or_else(|| pk.clone()));
+            }
 
-            // Idempotent upsert. Rank label is from the controlled `SPINE`
-            // table (not user input), so string interpolation is safe.
-            let q = cypher(&format!(
-                "MERGE (t:Taxon {{legacyRef:$ref}})
-                 ON CREATE SET t.taxonId=$tid, t.createdAt=datetime()
-                 SET t:`{label}`, t.legacySource=$ls, t.legacyKey=$lk,
-                     t.rank=$rank, t.rankOrdinal=$ord,
-                     t.canonicalName=$canon, t.scientificName=$sci,
-                     t.status=$status, t.nameAuthorship=$auth,
-                     t.commonName=$common, t.published=$pub,
-                     t.updatedAt=datetime(), t.updatedBy='etl:taxonomy'",
-                label = r.label
-            ))
-            .param("ref", legacy_ref.clone())
-            .param("tid", taxon_id)
-            .param("ls", r.table)
-            .param("lk", pk.clone())
-            .param("rank", r.rank)
-            .param("ord", r.ordinal)
-            .param("canon", canonical)
-            .param("sci", scientific)
-            .param("status", status)
-            .param("auth", authorship)
-            .param("common", common)
-            .param("pub", published);
-            neo.run(q).await?;
+            let (canonical, scientific, authorship, common, published) = if is_species {
+                let sp = cell(row, "SpeciesName").unwrap_or_else(|| pk.clone());
+                let genus = cell(row, "Genus").unwrap_or_default();
+                (
+                    sp.clone(),
+                    format!("{genus} {sp}").trim().to_string(),
+                    cell(row, "SpeciesAuthor").unwrap_or_default(),
+                    cell(row, "CommonName").unwrap_or_default(),
+                    cell_i64(row, "Published").unwrap_or(0),
+                )
+            } else {
+                (pk.clone(), pk.clone(), String::new(), String::new(), -1)
+            };
 
-            // HAS_PARENT (top-down order guarantees the parent exists).
-            if let Some((ptable, pfk)) = r.parent {
-                if let Some(pval) = cell(row, pfk) {
-                    let pref = format!("{ptable}|{pval}");
-                    neo.run(
-                        cypher(
-                            "MATCH (c:Taxon {legacyRef:$cref})
-                             MATCH (p:Taxon {legacyRef:$pref})
-                             MERGE (c)-[:HAS_PARENT]->(p)",
-                        )
-                        .param("cref", legacy_ref.clone())
-                        .param("pref", pref),
-                    )
-                    .await?;
+            upsert(
+                neo,
+                &main_ref,
+                r.label,
+                r.rank,
+                r.ordinal,
+                r.table,
+                &pk,
+                &canonical,
+                &scientific,
+                &authorship,
+                status,
+                &common,
+                published,
+                &legacy_extra(row),
+            )
+            .await?;
+
+            // Synonyms attach via SYNONYM_OF only — never the HAS_PARENT spine.
+            if status == "synonym" {
+                continue;
+            }
+
+            // Build the local chain: FK-parent → present optionals → this node.
+            let mut prev: Option<String> = r
+                .parent
+                .and_then(|(pt, pfk)| cell(row, pfk).map(|pv| format!("{pt}|{pv}")));
+            for o in r.opts {
+                let Some(v) = cell(row, o.col) else { continue };
+                let key = format!(
+                    "derived:{}|{}|{}",
+                    o.rank,
+                    prev.as_deref().unwrap_or("ROOT"),
+                    v
+                );
+                upsert(
+                    neo,
+                    &key,
+                    o.label,
+                    o.rank,
+                    o.ordinal,
+                    &format!("derived:{}", o.rank),
+                    &v,
+                    &v,
+                    &v,
+                    "",
+                    "accepted",
+                    "",
+                    -1,
+                    "",
+                )
+                .await?;
+                if let Some(p) = &prev {
+                    has_parent(neo, &key, p).await?;
                 }
+                prev = Some(key);
+            }
+            if let Some(p) = &prev {
+                has_parent(neo, &main_ref, p).await?;
             }
         }
         tracing::info!(table = r.table, rank = r.rank, rows = total, "projected");
     }
 
-    validate(src, neo).await
+    project_synonyms(neo, &valid_of, &old_name).await?;
+    validate(src, neo, &valid_of).await
+}
+
+/// Resolve each synonym to its **terminal accepted** species (collapsing
+/// `A→B→C` ⇒ `A→C`), then create `(:syn)-[:SYNONYM_OF {oldName}]->(:acc)`.
+async fn project_synonyms(
+    neo: &Sink,
+    valid_of: &HashMap<String, String>,
+    old_name: &HashMap<(String, String), bool>,
+) -> Result<()> {
+    let mut edges = 0usize;
+    let mut collapsed = 0usize;
+    let mut dangling = 0usize;
+    for (code, direct_valid) in valid_of {
+        if direct_valid == code {
+            continue; // accepted
+        }
+        // Follow ValidSpCode to the terminal accepted code (cycle-guarded).
+        let mut cur = direct_valid.clone();
+        let mut hops = 0;
+        while let Some(next) = valid_of.get(&cur) {
+            if next == &cur || hops > 64 {
+                break;
+            }
+            cur = next.clone();
+            hops += 1;
+        }
+        if hops > 1 {
+            collapsed += 1;
+        }
+        if !valid_of.contains_key(&cur) {
+            dangling += 1;
+            tracing::warn!(synonym = code, target = cur, "SYNONYM_OF target missing");
+            continue;
+        }
+        let flag = *old_name
+            .get(&pair(code, &cur))
+            .or_else(|| old_name.get(&pair(code, direct_valid)))
+            .unwrap_or(&false);
+        neo.run(
+            cypher(
+                "MATCH (s:Taxon {legacyRef:$s}) MATCH (a:Taxon {legacyRef:$a})
+                 MERGE (s)-[r:SYNONYM_OF]->(a) SET r.oldName=$old",
+            )
+            .param("s", format!("_specie|{code}"))
+            .param("a", format!("_specie|{cur}"))
+            .param("old", flag),
+        )
+        .await?;
+        edges += 1;
+    }
+    tracing::info!(
+        edges,
+        collapsed_chains = collapsed,
+        dangling,
+        "synonyms projected"
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn upsert(
+    neo: &Sink,
+    legacy_ref: &str,
+    label: &str,
+    rank: &str,
+    ordinal: i64,
+    legacy_source: &str,
+    legacy_key: &str,
+    canonical: &str,
+    scientific: &str,
+    authorship: &str,
+    status: &str,
+    common: &str,
+    published: i64,
+    legacy_extra: &str,
+) -> Result<()> {
+    // Label is from the controlled `SPINE` table, never user input.
+    let q = cypher(&format!(
+        "MERGE (t:Taxon {{legacyRef:$ref}})
+         ON CREATE SET t.taxonId=$tid, t.createdAt=datetime()
+         SET t:`{label}`, t.legacySource=$ls, t.legacyKey=$lk,
+             t.rank=$rank, t.rankOrdinal=$ord,
+             t.canonicalName=$canon, t.scientificName=$sci,
+             t.status=$status, t.nameAuthorship=$auth,
+             t.commonName=$common, t.published=$pub, t.legacyExtra=$extra,
+             t.updatedAt=datetime(), t.updatedBy='etl:taxonomy'"
+    ))
+    .param("ref", legacy_ref)
+    .param("tid", Ulid::new().to_string())
+    .param("ls", legacy_source)
+    .param("lk", legacy_key)
+    .param("rank", rank)
+    .param("ord", ordinal)
+    .param("canon", canonical)
+    .param("sci", scientific)
+    .param("status", status)
+    .param("auth", authorship)
+    .param("common", common)
+    .param("pub", published)
+    .param("extra", legacy_extra);
+    neo.run(q).await
+}
+
+async fn has_parent(neo: &Sink, child_ref: &str, parent_ref: &str) -> Result<()> {
+    neo.run(
+        cypher(
+            "MATCH (c:Taxon {legacyRef:$c}) MATCH (p:Taxon {legacyRef:$p})
+             MERGE (c)-[:HAS_PARENT]->(p)",
+        )
+        .param("c", child_ref)
+        .param("p", parent_ref),
+    )
+    .await
+}
+
+/// Unordered key for the symmetric `_synonymes` pair.
+fn pair(a: &str, b: &str) -> (String, String) {
+    if a <= b {
+        (a.to_string(), b.to_string())
+    } else {
+        (b.to_string(), a.to_string())
+    }
+}
+
+/// `Custom*` / freeform columns → one JSON `legacyExtra` blob (principle 4).
+fn legacy_extra(row: &Row) -> String {
+    let mut map = serde_json::Map::new();
+    for col in row.columns_ref() {
+        let name = col.name_str();
+        let keep =
+            name.contains("Custom") || matches!(name.as_ref(), "AuxiliaryFields" | "jsonData");
+        if keep {
+            if let Some(v) = cell(row, name.as_ref()) {
+                map.insert(name.into_owned(), serde_json::Value::String(v));
+            }
+        }
+    }
+    if map.is_empty() {
+        String::new()
+    } else {
+        serde_json::Value::Object(map).to_string()
+    }
 }
 
 async fn ensure_constraints(neo: &Sink) -> Result<()> {
@@ -183,9 +450,17 @@ async fn ensure_constraints(neo: &Sink) -> Result<()> {
     Ok(())
 }
 
-/// Counts + the `parent.rankOrdinal < child.rankOrdinal` invariant (DES-002).
-async fn validate(src: &Source, neo: &Sink) -> Result<()> {
+/// Counts + DES-002 invariants.
+async fn validate(src: &Source, neo: &Sink, valid_of: &HashMap<String, String>) -> Result<()> {
     let mut ok = true;
+    let mut fail = |cond: bool, msg: &str| {
+        if !cond {
+            ok = false;
+            tracing::error!("validation: {msg}");
+        }
+    };
+
+    // Main-rank node counts must equal the source tables.
     for r in SPINE {
         let want = src.count(r.table).await?;
         let got = neo
@@ -194,31 +469,86 @@ async fn validate(src: &Source, neo: &Sink) -> Result<()> {
                 "c",
             )
             .await?;
-        let mark = if want == got {
-            "ok"
-        } else {
-            ok = false;
-            "MISMATCH"
-        };
-        tracing::info!(rank = r.rank, source = want, graph = got, "{mark}");
+        if want != got {
+            fail(false, &format!("{} count {got} != source {want}", r.rank));
+        }
+        tracing::info!(rank = r.rank, source = want, graph = got, "count");
+    }
+    // Optional-rank node tallies (informational).
+    for r in SPINE {
+        for o in r.opts {
+            let n = neo
+                .scalar_i64(
+                    &format!("MATCH (t:`{}`) RETURN count(t) AS c", o.label),
+                    "c",
+                )
+                .await?;
+            tracing::info!(rank = o.rank, graph = n, "optional rank");
+        }
     }
 
-    let bad_edges = neo
+    // HAS_PARENT ordinal invariant (now spans optional ranks too).
+    let bad_ord = neo
         .scalar_i64(
             "MATCH (c:Taxon)-[:HAS_PARENT]->(p:Taxon)
              WHERE p.rankOrdinal >= c.rankOrdinal RETURN count(*) AS c",
             "c",
         )
         .await?;
-    if bad_edges > 0 {
-        ok = false;
-        tracing::error!(bad_edges, "HAS_PARENT ordinal invariant violated");
-    }
+    fail(
+        bad_ord == 0,
+        &format!("{bad_ord} HAS_PARENT ordinal violations"),
+    );
+
+    // At most one parent per taxon.
+    let multi = neo
+        .scalar_i64(
+            "MATCH (c:Taxon)-[:HAS_PARENT]->() WITH c, count(*) AS n
+             WHERE n > 1 RETURN count(c) AS c",
+            "c",
+        )
+        .await?;
+    fail(multi == 0, &format!("{multi} taxa with >1 parent"));
+
+    // Synonyms: count matches legacy, are off the spine, target accepted only.
+    let want_syn = valid_of.iter().filter(|(k, v)| k != v).count() as i64;
+    let got_syn = neo
+        .scalar_i64("MATCH ()-[r:SYNONYM_OF]->() RETURN count(r) AS c", "c")
+        .await?;
+    // (dangling targets are skipped+warned, so graph edges may be <= legacy)
+    fail(
+        got_syn <= want_syn && got_syn > 0,
+        &format!("SYNONYM_OF {got_syn} vs legacy {want_syn}"),
+    );
+
+    let syn_with_parent = neo
+        .scalar_i64(
+            "MATCH (s:Taxon {status:'synonym'})-[:HAS_PARENT]->() RETURN count(s) AS c",
+            "c",
+        )
+        .await?;
+    fail(
+        syn_with_parent == 0,
+        &format!("{syn_with_parent} synonyms on HAS_PARENT spine"),
+    );
+
+    let chained = neo
+        .scalar_i64(
+            "MATCH (:Taxon)-[:SYNONYM_OF]->(a:Taxon)-[:SYNONYM_OF]->() RETURN count(a) AS c",
+            "c",
+        )
+        .await?;
+    fail(
+        chained == 0,
+        &format!("{chained} SYNONYM_OF chains (target not accepted)"),
+    );
+
+    tracing::info!(synonyms = got_syn, "synonym edges");
 
     if ok {
         tracing::info!("taxonomy validation: PASS");
         Ok(())
     } else {
-        anyhow::bail!("taxonomy validation FAILED — see counts/invariants above");
+        anyhow::bail!("taxonomy validation FAILED — see errors above");
     }
 }
