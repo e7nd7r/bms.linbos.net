@@ -11,6 +11,7 @@ use bms_core as _;
 use bms_entomology as _;
 
 mod cli;
+mod migrate;
 
 use anyhow::Result;
 use clap::Parser;
@@ -18,6 +19,9 @@ use cli::{Cli, Command};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Disposable ETL config comes from .env (gitignored); ignore if absent.
+    let _ = dotenvy::dotenv();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -31,10 +35,8 @@ async fn main() -> Result<()> {
                 "`bms serve` — Phase A stub. API server (axum + async-graphql) lands in Phase C (DES-001)."
             );
         }
-        Command::Migrate => {
-            tracing::info!(
-                "`bms migrate` — Phase A stub. Disposable MySQL→Neo4j + media→S3 ETL lands in Phase B (DES-002 / DES-003)."
-            );
+        Command::Migrate { concern } => {
+            migrate::run(concern).await?;
         }
     }
 

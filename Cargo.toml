@@ -25,6 +25,14 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# Disposable ETL (app migrate): MySQL source, Neo4j sink, ULIDs, .env.
+mysql_async = "0.36"
+neo4rs = "0.8"
+ulid = "1"
+dotenvy = "0.15"
+serde_json = "1"
+futures = "0.3"
+
 # Deny most clippy nags workspace-wide; CI runs `clippy -D warnings`.
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
