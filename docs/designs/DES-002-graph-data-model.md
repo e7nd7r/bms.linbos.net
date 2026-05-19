@@ -1,8 +1,8 @@
 ---
 title: "DES-002: Graph Data Model"
 date: 2026-05-18
-status: draft
-iteration: 2
+status: in-progress
+iteration: 4
 author: Esteban Dorador
 tags: [design, bms, data-model, neo4j, taxonomy, nomenclature, people, migration]
 priority: high
@@ -16,6 +16,24 @@ changelog:
   - 2026-05-18 (v2): Media file-management & watermarking extracted to its own feature
     design **DES-003**. Media concern here keeps only the `:Image` graph model; DM-Q6
     relocated to DES-003.
+  - 2026-05-19 (v3): DM-Q5 **resolved** and DM-Q1 **revised & resolved**, grounded in a
+    legacy-codebase investigation (references are display-only bibliography, species +
+    specimen only, no protologue/authorship link). New cross-cutting principle 6
+    (structured people vs. parsed authorship). References concern → ✅ (Phase-B scope):
+    verbatim author strings; `AUTHORED_BY`/`EDITED_BY`/`NAME_PUBLISHED_IN`/
+    `NAME_AUTHORED_BY` schema-defined but ETL-deferred to a post-Phase-B authorship
+    enrichment. DM-Q8 opened for that enrichment. Media concern → ✅ (Phase-B scope)
+    after a parallel `_images` investigation (thin table, species-only FK, `_Authors`
+    photographer FK, originals-only; `DEPICTS→:Specimen` schema-only/ETL-unpopulated;
+    editorial metadata absent → DM-Q9). DES-003 → v2 (watermark de-scoped, client-side
+    branding). Added deferred-direction **notes** (not decisions) for synonym/validity
+    (validity = no outgoing `:SYNONYM_OF`; derived `status`; no-chains invariant) and a
+    generic `:Area {scheme}` distribution + Distribution-core / Locality-entomology split
+    — concrete answers expected at Phase-B migration implementation.
+  - 2026-05-19 (v4): **Status → in-progress** (officially the living doc — iterates as
+    Phase-B ETL surfaces gaps). New cross-cutting **principle 7** (core generic &
+    unprefixed; extension entities domain-namespaced — `:Specimen:Entomology`, GraphQL
+    `EntomologyX`, domain-scoped `legacyKey`) so future domains (e.g. ornithology) coexist.
 ---
 
 # DES-002: Graph Data Model
@@ -58,6 +76,28 @@ Hold for **every** concern:
    one `legacyExtra` blob property, flagged for post-migration rationalization.
 5. **Provenance on every node.** `createdAt`, `updatedAt`, `updatedBy` (a **string** — JWT
    `sub` or configured actor; no `:User` entity), plus `legacyKey`/`legacySource`.
+6. **Structured people vs. parsed authorship.** *Structured* legacy people — `_personnel`
+   (FK attribution: collectors/determiners/preparators) and `_Authors` (photographers) —
+   migrate to `:Person`/`:Group` in **Phase B** (tractable, FK-driven identity). *Parsed*
+   authorship — nomenclatural author strings (`nameAuthorship`/`SpeciesAuthor`) and
+   reference author strings (`_reference.Author`/`Editor`) — is kept **verbatim only** in
+   Phase B; turning it into `:Person` + authored/published edges is a coherent **later
+   enrichment** (schema-defined, ETL-deferred). Verbatim retention makes the deferral
+   **lossless** and **Phase-C parity-safe** (legacy displays the verbatim string, not
+   author pages). Two genuinely different use cases — do not conflate them.
+7. **Core is generic & unprefixed; extension entities are domain-namespaced.** Core
+   labels/types (`:Taxon`, `:Person`, `:Group`, `:Organization`, `:Project`, `:Image`,
+   `:Reference`, `:Area`) are the shared backbone — deliberately global, never prefixed.
+   Every **extension-domain** entity is namespaced so future domains coexist (e.g.
+   ornithology specimens alongside entomology): **Neo4j** multi-label
+   `(:Specimen:Entomology)` — generic label + domain label, mirroring `(:Taxon:<Rank>)`;
+   **GraphQL** prefixed concrete type `EntomologySpecimen`, optionally `implements` a
+   shared interface, mirroring `Agent`; **Rust** one crate per domain (`bms-entomology`,
+   future `bms-ornithology`), each one-way → `core`. Surrogate **ULID identity stays
+   globally unique** (principle 1), but **`legacyKey`/`legacySource` uniqueness is scoped
+   to the domain label** (cross-domain legacy-code collisions are legitimate). Relationship
+   types stay generic where semantically shared (domain implied by the namespaced
+   endpoints); namespace a rel type only if genuinely domain-specific.
 
 ---
 
@@ -72,8 +112,8 @@ Architecture).
 | Taxonomy & nomenclature | core | ✅ (taxonomy) / 🟡 (nomenclature) |
 | People / Agents | core | ✅ |
 | Projects & multi-site scoping | core | ✅ (concept) |
-| Media / Images | core | 🟡 |
-| References / Bibliography | core | ⬜ |
+| Media / Images | core | ✅ (Phase-B scope) |
+| References / Bibliography | core | ✅ (Phase-B scope) |
 | Localities & Distribution | core | ⬜ |
 | Collections / collecting events | entomology | ⬜ |
 | Specimens | entomology | ⬜ |
@@ -82,7 +122,13 @@ Architecture).
 
 Borderline allocations (decided defaults, movable): Determination → *entomology*;
 collecting-event → *entomology* now; media `DEPICTS` — core owns `(:Image)->(:Taxon)`,
-entomology owns `(:Image)->(:Specimen)`.
+entomology owns `(:Image)->(:Specimen)` (the latter schema-only, ETL-unpopulated — no
+legacy specimen images).
+
+`entomology` is **one of potentially many extension domains**. All extension entities are
+domain-namespaced per cross-cutting principle 7 (`:<Entity>:Entomology`, GraphQL
+`EntomologyX`); core entities stay unprefixed. The per-concern sketches below use the bare
+label for brevity — read them as the namespaced form.
 
 ---
 
@@ -150,13 +196,17 @@ viable-not-chosen; materialized-path `D` DISCARDED as source of truth):
 - **Authorship distributed to the node it describes** — `SpeciesAuthor`/`SubspAuthor`/
   `VarietyAuthor` land on the `:Species`/`:Subspecies`/`:Variety` node respectively.
 - **`nameAuthorship` kept verbatim** (citation fidelity incl. zoological parentheses).
-  **Direction (DM-Q1, pending confirm):** also add `(:Taxon)-[:NAME_AUTHORED_BY
-  {seq, year, parenthetical}]->(:Person)` **from day one**; year + parenthetical
-  (recombination) live on the **edge/taxon**, never on the `:Person`; multi-author =
-  ordered edges; optional denormalized `namePublishedYear` / `recombined` on `:Taxon` for
-  cheap reads. Nomenclatural authors are a **distinct `:Person` population** (historical/
-  dead; parsed from authorship strings; rarely in `_personnel`). **Coherence to resolve
-  with the References concern** — see DM-Q5.
+  Optional denormalized `namePublishedYear` / `recombined` on `:Taxon` for cheap reads.
+- **DM-Q1 revised & resolved** (supersedes the earlier "`NAME_AUTHORED_BY → :Person` from
+  day one"): `nameAuthorship` is *parsed authorship*, not a structured-people source
+  (cross-cutting principle 6) — the same kind of free-text string as `_reference.Author`.
+  Phase B keeps it **verbatim only**, with **no `:Person` parsing**.
+  `(:Taxon)-[:NAME_AUTHORED_BY {seq, year, parenthetical}]->(:Person)` is **schema-defined
+  but ETL-deferred** to the post-Phase-B authorship-enrichment pass (year/parenthetical on
+  the edge/taxon, never on `:Person`; multi-author = ordered edges). Deferral is
+  **lossless** (re-derivable from the retained verbatim string) and **parity-safe**
+  (legacy shows `SpeciesAuthor` text, not author pages). Coherent with DM-Q5 — see
+  References.
 - **Accepted vs synonym:** `status` + `(:Taxon {status:"synonym"})-[:SYNONYM_OF]->
   (:Taxon {status:"accepted"})`; synonyms carry no `:HAS_PARENT` children. Legacy
   `ValidSpCode` + `_synonymes` both collapse into `:SYNONYM_OF`. Legacy PHP
@@ -164,6 +214,30 @@ viable-not-chosen; materialized-path `D` DISCARDED as source of truth):
 - **Species properties:** `commonName` (single string today — cardinality DM-Q3),
   `published`, `_Section` (DM-Q2). `NumberImages` dropped (derived).
 - Distribution, images, references, projects = edges owned by their own concerns.
+
+> **Note — synonym/validity & open species items (direction only; concrete answers
+> expected at Phase-B migration implementation — DES-002 is living):**
+> - **Validity is derived, not stored.** A taxon is *accepted* ⇔ it has **no outgoing
+>   `:SYNONYM_OF`**; *synonym* ⇔ it has one. `status` is a derived read-convenience kept
+>   consistent with the edge — the **edge is the single source of truth** (avoids the
+>   legacy `ValidSpCode`↔`_synonymes` dual-truth drift). Outgoing-only (a valid taxon may
+>   have many *incoming*); no self-loops.
+> - **Reconciliation (deferred to implementation):** edge direction/existence from
+>   `ValidSpCode`; `:SYNONYM_OF {oldName}` carried **verbatim** from `_synonymes.OldName`
+>   (objective vs old-combination — semantics not yet pinned). Invariant: every
+>   `:SYNONYM_OF` targets a valid taxon (**no synonym-of-synonym chains**); ETL collapses
+>   `A→B→C` ⇒ `A→C` and **F2-04 reports** every collapse/orphan rather than silently
+>   fixing. This refines the "both collapse into `:SYNONYM_OF`" bullet above.
+> - **DM-Q2 `_Section`:** investigated ⇒ *not* a real rank (free text, sits in the
+>   Geo-Info form, absent from the public catalog). Leaning: preserve **verbatim**
+>   (`section` / `legacyExtra`), not a `:Rank`; final intent at implementation.
+> - **DM-Q3 `commonName`:** legacy is a single Spanish string, no locale/multi — single
+>   property is faithful; localized/multiple names = post-migration product, not migration.
+> - **No entomology-biology leak in `_specie`** (verified): `TypeLocality` /
+>   `TypeDepository` are *generic ICZN nomenclature* → verbatim `:Taxon` props (structured
+>   linking deferred); `Distribution` has its own concern; any ad-hoc domain data hides
+>   only in `_custominfo` / `jsonData` / `AuxiliaryFields` → `legacyExtra` blob
+>   (principle 4), rationalization deferred. **Core stays generic.**
 
 ---
 
@@ -190,15 +264,18 @@ teams), `_Authors` (photographers), `_group_personnel` (group→member, `MemberN
   - `(:Image)-[:PHOTOGRAPHED_BY]->(:Person)` — individuals only (`_Authors`).
   - `(:Person)-[:AFFILIATED_WITH]->(:Organization)`;
     `(:Specimen)-[:DEPOSITED_AT]->(:Organization)` (entomology→core edge).
-  - `(:Taxon)-[:NAME_AUTHORED_BY]->(:Person)` — nomenclatural authors (see Nomenclature).
+  - `(:Taxon)-[:NAME_AUTHORED_BY]->(:Person)` — nomenclatural authors. **ETL-deferred
+    enrichment, NOT Phase B** (cross-cutting principle 6; DM-Q1/DM-Q5/DM-Q8). The Phase-B
+    `:Person`/`:Group` population is *structured* people only (`_personnel` + `_Authors`).
 - **No `:User`, no RBAC** (decoupling by deletion). `updatedBy` is a string.
 - **`_Authors` folded into `:Person`.**
 - **Properties:** `:Person {personId, fullName, name parts, contact, legacyShortName,
   provenance}` · `:Group {groupId, name, legacyShortName}` · `:Organization {orgId, name,
   country, legacyName}`.
-- **ETL:** split `_personnel` by `_Group`; build `HAS_MEMBER`; resolve attribution strings
-  to the right `:Agent`; dedup `Institution`/`TypeDepository` → `:Organization`;
-  authorship-string author parsing/dedup — all DM-Q4.
+- **ETL (Phase B):** split `_personnel` by `_Group`; build `HAS_MEMBER`; resolve
+  attribution strings to the right `:Agent`; dedup `Institution`/`TypeDepository` →
+  `:Organization` — all DM-Q4. Authorship-string parsing/dedup is **out of Phase B**
+  (deferred enrichment — principle 6, DM-Q8).
 
 ---
 
@@ -214,44 +291,78 @@ teams), `_Authors` (photographers), `_group_personnel` (group→member, `MemberN
 
 ---
 
-## Concern: Media / Images · Core 🟡 Principle set
+## Concern: Media / Images · Core ✅ Decided (Phase-B scope)
 
-**Legacy:** `_images`; filesystem storage + on-the-fly PIL watermark; **per-project logo**.
+**Legacy:** `_images`. **Verified against both legacy codebases** (`catalog-admin-app`
+Yii, `linbos-catalog-frontend` Django/REST) — not assumed.
 
+- **Legacy reality (investigated):** `_images` is a *thin* table — `id`, `_file`
+  (filename = md5 + ext, flat dir under `BMS_IMAGES_PATH`), `notes` (caption, free text),
+  `SpeciesCode` (**direct FK → species only**), `author_id` (**FK → `_Authors`**,
+  nullable). **No** primary/cover flag, sort order, image category (habitus/genitalia/
+  label/type), capture date, status, or audit columns. Only the **original** is stored;
+  thumb/middle/complete (250/600/1000) are rendered on the fly. Distribution maps and
+  project logos are **not** `_images` rows (generated / static assets). `NumberImages` on
+  `_specimen`/`_collection`/`_locallity` are dead denormalized counters.
 - **S3-compatible object storage** (private bucket, app-mediated; MinIO local dev).
-  `:Image {imageId, objectKey, mime, width, height, bytes, checksum, notes, legacyKey}`.
-- `(:Image)-[:DEPICTS]->(:Taxon)` (core) / `->(:Specimen)` (entomology);
-  `(:Image)-[:PHOTOGRAPHED_BY]->(:Person)`.
+  `:Image {imageId, objectKey, notes, mime, width, height, bytes, checksum, legacyKey}` —
+  `objectKey` ← `_file`, `notes` ← caption, `legacyKey` ← `_images.id`;
+  `mime/width/height/bytes/checksum` are **derived at ingest** by probing the file (not
+  legacy columns; `checksum` powers F2-04 validation). No editorial metadata invented
+  (DM-Q9).
+- `(:Image)-[:DEPICTS]->(:Taxon)` — the **species** node it is attached to (rank species;
+  may be `status:"synonym"`). Legacy surfaces a synonym's photos under the accepted name
+  via a ValidSpCode join → in-graph this is **read-time traversal through `:SYNONYM_OF`**
+  (same pattern as distribution propagation), not a stored edge.
+- `(:Image)-[:DEPICTS]->(:Specimen)` (entomology) — **schema-defined but ETL-unpopulated**:
+  legacy has **zero** specimen images (`_specimen.NumberImages` counter notwithstanding).
+  Future capability only; Phase B migrates nothing here (same discipline as the DM-Q5
+  protologue; principle 6).
+- `(:Image)-[:PHOTOGRAPHED_BY]->(:Person)` — from `_Authors {id, name}` (structured
+  people → minimal `:Person`; principle 6), **nullable**.
 - Bytes served via **REST** (not GraphQL). `NumberImages` dropped (derived).
-- **Object storage, upload/serving, per-project watermarking, renditions, CDN, and the
-  legacy filesystem→S3 migration are a separate feature design:
-  [DES-003 — Media & File Management](DES-003-media-file-management.md).** This concern
-  owns only the `:Image` node + its edges.
+- **Bytes / storage / serving / renditions / CDN + the legacy filesystem→S3 migration are
+  [DES-003](DES-003-media-file-management.md)** (watermarking de-scoped there v2 —
+  client-side branding; backend serves clean bytes; legacy stored originals only, so
+  migration moves originals + checksum). This concern owns only the `:Image` node + edges.
 
 ---
 
-## Concern: References / Bibliography · Core ⬜ Scoped
+## Concern: References / Bibliography · Core ✅ Decided (Phase-B scope)
 
 **Legacy:** `_reference`, polymorphic `_referencelinks (TableNumber, RecordCode,
-ReferenceNo)`.
+ReferenceNo)`. **Verified against both legacy codebases** (`catalog-admin-app` Yii,
+`linbos-catalog-frontend` Django/REST) — not assumed.
 
+- **Legacy reality (investigated):** `_reference` is plain descriptive bibliography
+  (`Author`, `Editor`, `Title`, `JournalOrEditedBook`, `Volume`, `Pages`, `_Year`,
+  `PlacePublished`, `Publisher`, `URL`, `ReferenceType`). **No protologue /
+  original-description / nomenclatural-act flag exists anywhere.** `_referencelinks` is
+  polymorphic but code implements **only two** `TableNumber` values: `2` →
+  `_specie.SpeciesCode` (species bibliography — the only one exposed in the public REST
+  API) and `1` → `_specimen.SpecimenCode` (admin-only). No references on
+  genus/family/locality/collection/determination. Authorship (`SpeciesAuthor`, free text)
+  and synonymy (`_synonymes`, `ValidSpCode`) are **never linked to references** in legacy.
 - `:Reference {referenceId, referenceType, title, journalOrEditedBook, volume, pages,
-  year, placePublished, publisher, url, legacyKey}` (legacy `author`/`editor` strings —
-  see coherence below).
-- Polymorphic discriminator **dissolved into typed edges**:
+  year, placePublished, publisher, url, authorVerbatim, editorVerbatim, legacyKey}`.
+  `authorVerbatim` / `editorVerbatim` are **kept as strings** for citation fidelity,
+  mirroring `nameAuthorship` on `:Taxon` (cross-cutting principle 6).
+- Polymorphic discriminator **dissolved into two typed edges** (the only two use cases):
   `(:Taxon)-[:CITED_IN]->(:Reference)` (legacy `TableNumber=2`),
   `(:Specimen)-[:CITED_IN]->(:Reference)` (legacy `TableNumber=1`). No `TableNumber`.
-- **Authorship coherence (DM-Q5) — open.** `_reference.author` is a string, *and*
-  nomenclatural authorship (Nomenclature concern) introduces `:Person` authors. These
-  overlap heavily (the author of a name usually authored the publication establishing it).
-  To resolve while iterating:
-  - whether reference authors also become `(:Reference)-[:AUTHORED_BY {seq}]->(:Person)`
-    (consistency, shared `:Person` population);
-  - whether to add `(:Taxon)-[:NAME_PUBLISHED_IN]->(:Reference)` (Darwin Core
-    `namePublishedIn` — the protologue) — legacy does not explicitly capture the
-    original-description reference, so best-effort/optional;
-  - the combined person-dedup blast radius (personnel + photographers + nomenclatural
-    authors + reference authors) — accept duplicates initially, flag for manual merge.
+- **DM-Q5 resolved.** Legacy references are display-only bibliography with zero structural
+  link to authorship or nomenclature, so:
+  - **(A)** reference authors are **not** parsed into `:Person` in Phase B —
+    `authorVerbatim`/`editorVerbatim` only. `(:Reference)-[:AUTHORED_BY {seq}]->(:Person)`
+    and `[:EDITED_BY]` are **schema-defined but ETL-deferred** (enrichment pass, DM-Q8).
+  - **(B)** `(:Taxon)-[:NAME_PUBLISHED_IN]->(:Reference)` (Darwin Core `namePublishedIn`,
+    the protologue) is **schema-defined but not populated** — legacy has no source data;
+    inferring it (e.g. from a year match) would **fabricate nomenclatural claims** in a
+    scientific dataset and is rejected. Populated only by future manual curation (DM-Q8).
+  - **(C)** combined person-dedup (personnel + photographers + nomenclatural + reference
+    authors): **no ETL fuzzy-merge**. Structured people get `:Person` deterministically
+    (DM-Q4); parsed authors are enrichment-time only, behind a reviewable candidate-merge
+    report. Keeps `app migrate` idempotent (F2-05).
 
 ---
 
@@ -293,19 +404,37 @@ ReferenceNo)`.
   `:Region` set. **Open (DM-Q7):** ISO 3166-2:MX vs verbatim legacy abbreviations. Legacy
   PHP synonym-distribution propagation → read-time traversal through `:SYNONYM_OF`.
 
+> **Note — generic distribution & concern split (direction; confirm at implementation):**
+> - **Split this concern.** **Distribution** (a *taxon's* range) stays **core**.
+>   **Localities** (a *collecting place*) moves to **entomology** — it depends on
+>   collecting: `(:CollectionEvent)-[:AT_LOCALITY]->(:Locality)`, one `:Locality` ↔ many
+>   `:CollectionEvent`s. Bridge: `(:Locality)-[:WITHIN]->(:Area)` (one-way
+>   entomology→core). Module map + DM-Q7 to be reworked when this lands.
+> - **Generalize `:Region` → `:Area {areaId, scheme, code, name, legacyKey}`** with an
+>   `(:Area)-[:WITHIN]->(:Area)` hierarchy. `scheme` ∈ {`iso-3166-1`, `iso-3166-2`,
+>   `linbos-mx-state` (verbatim legacy), … biogeographic / ecoregion later} — *any*
+>   geopolitical area, **not Mexico-locked**. `(:Taxon)-[:OCCURS_IN]->(:Area)` is bare
+>   presence in Phase B; richer occurrence status deferred.
+> - **DM-Q7 leaning:** Phase B maps `_specie.Distribution` CSV → `:Area
+>   {scheme:"linbos-mx-state"}` **verbatim**; ISO / other schemes are additive
+>   `(:Area)-[:SAME_AS]->(:Area)` crosswalks (deferred enrichment), never a lossy
+>   in-place rewrite.
+
 ---
 
 ## Open Questions (data model)
 
 | # | Question | Concern |
 |---|---|---|
-| DM-Q1 | `nameAuthorship` verbatim + `NAME_AUTHORED_BY` from day one — confirm edge-props (`seq/year/parenthetical`), multi-author = ordered edges, optional denormalized `namePublishedYear`/`recombined` | Nomenclature |
+| ~~DM-Q1~~ | **Revised & resolved (v3).** Supersedes "`NAME_AUTHORED_BY` from day one": `nameAuthorship` is parsed authorship → **verbatim only in Phase B**; `NAME_AUTHORED_BY {seq,year,parenthetical}` schema-defined but **ETL-deferred** (lossless, parity-safe). Cross-cutting principle 6; enrichment → DM-Q8. | Nomenclature |
 | DM-Q2 | `_specie._Section` — real rank, tag/property, or ignore? (domain intent) | Taxonomy/Species |
 | DM-Q3 | `commonName` cardinality — single string vs multiple/localized as nodes | Species |
 | DM-Q4 | Person/Group/Org disambiguation + dedup (personnel `_Group` split; attribution resolution; `_Authors` fold-in; `Institution`/`TypeDepository`; authorship-string parsing) | ETL/People |
-| DM-Q5 | Authorship ↔ References coherence — reference authors as `:Person` (`AUTHORED_BY`)? add `NAME_PUBLISHED_IN` (protologue)? combined person-dedup strategy | References/Nomenclature |
+| ~~DM-Q5~~ | **Resolved (v3).** Legacy references = display-only bibliography (species+specimen only; no protologue/authorship link — investigated in both legacy codebases). Verbatim author strings; `AUTHORED_BY`/`EDITED_BY`/`NAME_PUBLISHED_IN` schema-defined but ETL-deferred; no ETL fuzzy-merge. | References/Nomenclature |
 | ~~DM-Q6~~ | **Relocated → [DES-003](DES-003-media-file-management.md)** (media watermark/rendition, CDN, bucket layout, presigned TTL) | Media |
 | DM-Q7 | Distribution region scheme — ISO 3166-2:MX vs verbatim legacy abbreviations | Distribution |
+| DM-Q8 | **Authorship-enrichment phase (post-Phase-B):** when nomenclatural/reference authors get nodes, are they `:Person {source}` shared with operational people or a distinct `:Author` label? + the deferred string parse/dedup (reviewable candidate-merge report) + best-effort protologue (`NAME_PUBLISHED_IN`) curation. | Nomenclature/References |
+| DM-Q9 | **Image editorial metadata (post-migration, product):** legacy `_images` has no primary/cover flag, gallery order, or image category (habitus/genitalia/label/type), and no specimen images. Add these as *new-system* editorial fields + a specimen-image capability in the admin? Not a migration question — no legacy source. | Media |
 
 ## Migration alignment
 
