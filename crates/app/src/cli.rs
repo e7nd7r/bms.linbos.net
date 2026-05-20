@@ -43,4 +43,8 @@ pub enum Concern {
     /// `_projects` + `_project_sp` M2M → `:Project` + `(:Taxon)-[:IN_PROJECT]->`.
     /// Requires Taxonomy to already be projected (species nodes exist).
     Projects,
+    /// `_reference` → `:Reference`; `_referencelinks` T=2 →
+    /// `(:Species)-[:CITED_IN]->(:Reference)`. Specimen citations (T=1)
+    /// land with the Specimens slice. Requires Taxonomy.
+    References,
 }
