@@ -7,6 +7,8 @@
 //! Stage-1 semantics (DES-001): one-way, idempotent projection into a staging
 //! graph. Re-running `bms migrate <concern>` converges to the same result.
 
+mod distribution;
+mod localities;
 mod people;
 mod projects;
 mod references;
@@ -34,6 +36,12 @@ pub async fn run(concern: Concern) -> Result<()> {
     }
     if matches!(concern, Concern::All | Concern::References) {
         references::project(&mysql, &neo).await?;
+    }
+    if matches!(concern, Concern::All | Concern::Distribution) {
+        distribution::project(&mysql, &neo).await?;
+    }
+    if matches!(concern, Concern::All | Concern::Localities) {
+        localities::project(&mysql, &neo).await?;
     }
 
     tracing::info!("migrate: done");

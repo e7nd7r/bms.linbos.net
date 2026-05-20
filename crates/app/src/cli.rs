@@ -47,4 +47,10 @@ pub enum Concern {
     /// `(:Species)-[:CITED_IN]->(:Reference)`. Specimen citations (T=1)
     /// land with the Specimens slice. Requires Taxonomy.
     References,
+    /// `_specie.Distribution` CSV → `:Area {scheme:"linbos-mx-state"}` +
+    /// `(:Species)-[:OCCURS_IN]->(:Area)`. Generic, core. Requires Taxonomy.
+    Distribution,
+    /// `_locallity` → `:Locality:Entomology` (first principle-7 namespacing).
+    /// `AT_LOCALITY` edges land with the Collections slice.
+    Localities,
 }

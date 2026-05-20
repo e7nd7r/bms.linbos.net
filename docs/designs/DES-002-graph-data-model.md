@@ -2,7 +2,7 @@
 title: "DES-002: Graph Data Model"
 date: 2026-05-18
 status: in-progress
-iteration: 4
+iteration: 5
 author: Esteban Dorador
 tags: [design, bms, data-model, neo4j, taxonomy, nomenclature, people, migration]
 priority: high
@@ -34,6 +34,19 @@ changelog:
     Phase-B ETL surfaces gaps). New cross-cutting **principle 7** (core generic &
     unprefixed; extension entities domain-namespaced — `:Specimen:Entomology`, GraphQL
     `EntomologyX`, domain-scoped `legacyKey`) so future domains (e.g. ornithology) coexist.
+  - 2026-05-20 (v5): **Localities & Distribution v3-direction notes promoted** to firm
+    decisions at Phase-B implementation time: concern **split** (Distribution → core ✅;
+    Localities → entomology ✅, first **principle-7 namespacing applied** as
+    `:Locality:Entomology`); generic `:Area {scheme, code, name, legacyKey}` +
+    `(:Area)-[:WITHIN]->(:Area)` hierarchy; **DM-Q7 resolved** (Phase B maps
+    `_specie.Distribution` CSV → `:Area {scheme:"linbos-mx-state"}` verbatim).
+    **ISO 3166-1 (MX) + ISO 3166-2:MX crosswalks implemented in the same slice** as
+    additive curated reference data: each verbatim state gets `[:SAME_AS]` to its ISO
+    subdivision, every ISO state `[:WITHIN]` the ISO country. Biogeographic / ecoregion
+    / other-country schemes remain deferred enrichment. **Geometry** (Natural Earth
+    1:10m, public-domain CC0, bundled under `crates/app/data/`) attached to the ISO
+    nodes — `geometryGeojson` string + Neo4j-native `centroid` point + bbox. Verbatim
+    and other-scheme `:Area`s reach geometry via `[:SAME_AS]` traversal — no copy.
 ---
 
 # DES-002: Graph Data Model
@@ -114,7 +127,8 @@ Architecture).
 | Projects & multi-site scoping | core | ✅ (concept) |
 | Media / Images | core | ✅ (Phase-B scope) |
 | References / Bibliography | core | ✅ (Phase-B scope) |
-| Localities & Distribution | core | ⬜ |
+| Distribution | core | ✅ (Phase-B scope) |
+| Localities | entomology | ✅ (Phase-B scope; first principle-7 namespacing applied) |
 | Collections / collecting events | entomology | ⬜ |
 | Specimens | entomology | ⬜ |
 | Determinations | entomology | ⬜ |
@@ -394,31 +408,78 @@ ReferenceNo)`. **Verified against both legacy codebases** (`catalog-admin-app` Y
 
 ---
 
-## Concern: Localities & Distribution · Core ⬜ Scoped
+## Concern: Distribution · Core ✅ Decided (Phase-B scope)
 
-**Legacy:** `_locallity`; `_specie.Distribution` (CSV of Mexican state abbrevs).
+A taxon's geographic range — generic biodiversity primitive, decoupled from the legacy
+Mexican-state CSV. The v3-direction note is **promoted** at implementation (v5).
 
-- `:Locality {localityId, name, country, stateProvince, district, latitude, longitude,
-  latLongAccuracy, elevation, legacyKey}` ← `_collection -[:AT_LOCALITY]->`.
-- **Distribution → edges, not CSV:** `(:Taxon)-[:OCCURS_IN]->(:Region)`, controlled
-  `:Region` set. **Open (DM-Q7):** ISO 3166-2:MX vs verbatim legacy abbreviations. Legacy
-  PHP synonym-distribution propagation → read-time traversal through `:SYNONYM_OF`.
+**Legacy:** `_specie.Distribution` (CSV; in this catalog all 32 Mexican state
+abbreviations + 1 stray junk token kept verbatim — surfaced, not silently dropped).
 
-> **Note — generic distribution & concern split (direction; confirm at implementation):**
-> - **Split this concern.** **Distribution** (a *taxon's* range) stays **core**.
->   **Localities** (a *collecting place*) moves to **entomology** — it depends on
->   collecting: `(:CollectionEvent)-[:AT_LOCALITY]->(:Locality)`, one `:Locality` ↔ many
->   `:CollectionEvent`s. Bridge: `(:Locality)-[:WITHIN]->(:Area)` (one-way
->   entomology→core). Module map + DM-Q7 to be reworked when this lands.
-> - **Generalize `:Region` → `:Area {areaId, scheme, code, name, legacyKey}`** with an
->   `(:Area)-[:WITHIN]->(:Area)` hierarchy. `scheme` ∈ {`iso-3166-1`, `iso-3166-2`,
->   `linbos-mx-state` (verbatim legacy), … biogeographic / ecoregion later} — *any*
->   geopolitical area, **not Mexico-locked**. `(:Taxon)-[:OCCURS_IN]->(:Area)` is bare
->   presence in Phase B; richer occurrence status deferred.
-> - **DM-Q7 leaning:** Phase B maps `_specie.Distribution` CSV → `:Area
->   {scheme:"linbos-mx-state"}` **verbatim**; ISO / other schemes are additive
->   `(:Area)-[:SAME_AS]->(:Area)` crosswalks (deferred enrichment), never a lossy
->   in-place rewrite.
+- **`:Area {areaId, scheme, code, name, legacySource, legacyKey}`** — `scheme` is a
+  controlled vocabulary of area systems: `linbos-mx-state` (the verbatim legacy
+  abbreviations populated this phase), with `iso-3166-1` / `iso-3166-2` / biogeographic /
+  ecoregion / etc. trivially supported by the same shape.
+- **`(:Area)-[:WITHIN]->(:Area)`** hierarchy (schema-defined; populated by enrichment when
+  crosswalks are curated).
+- **`(:Species)-[:OCCURS_IN]->(:Area)`** — bare presence. Richer occurrence semantics
+  (establishment means, native/introduced, status) **deferred** — legacy only has presence.
+- **DM-Q7 resolved (v5):** Phase B maps `_specie.Distribution` CSV → `:Area
+  {scheme:"linbos-mx-state"}` **verbatim** (deduped). **ISO 3166-1 (MX) + ISO 3166-2:MX
+  populated in the same slice** as additive curated reference data: each verbatim state
+  carries `[:SAME_AS]` to its ISO subdivision (`MX-VER`, `MX-CMX`, …) and every ISO state
+  `[:WITHIN]` the country `MX`. Tokens with no ISO equivalent (e.g. the legacy `"M"` junk
+  token) stay as verbatim-only — visible as such. Biogeographic / ecoregion / other-country
+  schemes remain deferred enrichment; each adds new `:Area` nodes alongside the existing
+  ones, never overwrites.
+- **Geometry (v5):** Natural Earth 1:10m public-domain (CC0) polygons bundled in repo
+  (`crates/app/data/mx-admin{0,1}.geojson`, ~2.4 MB total). Attached at migrate time to
+  the ISO `:Area` nodes — properties: `geometryGeojson` (string), `centroid` (Neo4j-native
+  `point`), `bbox_{min,max}_{lat,lon}`, `geometrySource`. Verbatim and other-scheme
+  `:Area`s reach geometry by single-hop `[:SAME_AS]` traversal — no duplication. NE's
+  legacy `MX-DIF` is normalised to modern `MX-CMX` at load; one stray `MX-X01~` junk
+  feature is skipped (same don't-fabricate discipline as the legacy `"M"` token).
+  Neo4j CE has no native polygon spatial — chosen explicitly: backend serves polygons
+  as opaque GeoJSON strings; map rendering / spatial queries are the consuming
+  frontend's responsibility (consistent with DES-003 watermark de-scope).
+- **Geometry storage format:** `geometryGeojson` is an **RFC 7946 GeoJSON `Feature`**
+  (top-level `bbox` per §5, `id`, `properties` carrying `scheme`/`code`/`name`/`source`,
+  `geometry`). Chosen for **cross-engine renderability** — drop-in for Leaflet, D3,
+  Mapbox GL / MapLibre GL, OpenLayers, deck.gl, Google Maps, QGIS (bare Geometry only
+  works in Leaflet & D3; FeatureCollection-of-one is awkward for properties). Coordinates
+  WGS84 / EPSG:4326 by GeoJSON spec; Neo4j `point` carries the same CRS implicitly. See
+  **DM-Q10** for the format-validation follow-up (we currently trust curated sources).
+- Legacy PHP synonym-distribution propagation → read-time traversal through
+  `:SYNONYM_OF` (existing pattern; no stored edge).
+
+Core, generic, unprefixed (principle 7).
+
+---
+
+## Concern: Localities · Entomology ✅ Decided (Phase-B scope)
+
+The **collecting place** for specimens — depends on `:CollectionEvent` (entomology), so it
+lives in entomology, not core (correction promoted at v5).
+
+**Legacy:** `_locallity` (`LocalityCode` PK + name / lat-long / accuracy / elevation /
+country / state / district + alt-coordinate variants).
+
+- **`(:Locality:Entomology) {localityId, name, country, stateProvince, district, latitude,
+  longitude, latLongAccuracy, elevation, altCoordinate1..3, legacyKey, legacyExtra}`** —
+  **first applied use of cross-cutting principle 7** (Neo4j multi-label generic + domain
+  label, mirroring `(:Taxon:<Rank>)` and the `Agent` umbrella).
+- **`(:CollectionEvent)-[:AT_LOCALITY]->(:Locality:Entomology)`** — cardinality 1 Locality
+  ↔ N CollectionEvents (a place revisited). **AT_LOCALITY edges land with the Collections
+  slice** (which owns `:CollectionEvent`).
+- Cross-module bridge **`(:Locality:Entomology)-[:WITHIN]->(:Area)`** — one-way
+  entomology→core. **Schema-defined but ETL-unpopulated**: legacy doesn't FK Locality→Area
+  in any way, and `_locallity.StateProvince` uses full names while
+  `_specie.Distribution` uses abbreviations. Curated post-migration (enrichment).
+- **Domain-scoped `legacyKey` uniqueness** (principle 7): the unique constraint anchors
+  on the namespaced label, not the bare `:Locality` — cross-domain code collisions are
+  legitimate as more domains arrive (e.g. an ornithology locality).
+- `_locallity.NumberImages` is a dead denormalized counter (verified during the `_images`
+  investigation); not projected.
 
 ---
 
@@ -432,9 +493,10 @@ ReferenceNo)`. **Verified against both legacy codebases** (`catalog-admin-app` Y
 | DM-Q4 | Person/Group/Org disambiguation + dedup (personnel `_Group` split; attribution resolution; `_Authors` fold-in; `Institution`/`TypeDepository`; authorship-string parsing) | ETL/People |
 | ~~DM-Q5~~ | **Resolved (v3).** Legacy references = display-only bibliography (species+specimen only; no protologue/authorship link — investigated in both legacy codebases). Verbatim author strings; `AUTHORED_BY`/`EDITED_BY`/`NAME_PUBLISHED_IN` schema-defined but ETL-deferred; no ETL fuzzy-merge. | References/Nomenclature |
 | ~~DM-Q6~~ | **Relocated → [DES-003](DES-003-media-file-management.md)** (media watermark/rendition, CDN, bucket layout, presigned TTL) | Media |
-| DM-Q7 | Distribution region scheme — ISO 3166-2:MX vs verbatim legacy abbreviations | Distribution |
+| ~~DM-Q7~~ | **Resolved (v5).** Phase B maps `_specie.Distribution` → `:Area {scheme:"linbos-mx-state"}` **verbatim**; ISO 3166-2:MX and other schemes are additive `(:Area)-[:SAME_AS]->(:Area)` crosswalks, deferred enrichment — never a lossy rewrite. | Distribution |
 | DM-Q8 | **Authorship-enrichment phase (post-Phase-B):** when nomenclatural/reference authors get nodes, are they `:Person {source}` shared with operational people or a distinct `:Author` label? + the deferred string parse/dedup (reviewable candidate-merge report) + best-effort protologue (`NAME_PUBLISHED_IN`) curation. | Nomenclature/References |
 | DM-Q9 | **Image editorial metadata (post-migration, product):** legacy `_images` has no primary/cover flag, gallery order, or image category (habitus/genitalia/label/type), and no specimen images. Add these as *new-system* editorial fields + a specimen-image capability in the admin? Not a migration question — no legacy source. | Media |
+| DM-Q10 | **Area geometry format validation (Phase C / API).** Today `geometryGeojson` is curated (Natural Earth) and trusted — no parse-time validation. Once non-curated geometry can enter the system (admin upload, external import, API write), add: (a) RFC 7946 structural validation (`type:"Feature"`, valid Geometry, coords WGS84-bounded); (b) supported-format set (Feature only? accept FeatureCollection-of-one? WKT? KML?) — pick a canonical store form + a small parser surface; (c) reject/repair malformed input; (d) coord-range sanity (lat ∈ [-90,90], lon ∈ [-180,180]) + optional antimeridian flag. | Distribution / API |
 
 ## Migration alignment
 
