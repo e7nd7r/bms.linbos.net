@@ -53,4 +53,16 @@ pub enum Concern {
     /// `_locallity` → `:Locality:Entomology` (first principle-7 namespacing).
     /// `AT_LOCALITY` edges land with the Collections slice.
     Localities,
+    /// `_collection` → `:CollectionEvent:Entomology` + `AT_LOCALITY` (to
+    /// Localities) + `COLLECTED_BY` (to People `:Agent`). Requires Localities + People.
+    Collections,
+    /// `_specimen` → `:Specimen:Entomology` + `FROM_COLLECTION` +
+    /// `PREPARED_BY` (Agent) + `DEPOSITED_AT` (Organization) + `HAS_NOTE`
+    /// (specimen notes) + the deferred T=1 specimen citation. Requires
+    /// Taxonomy + People + Collections + References.
+    Specimens,
+    /// `_specimen.DeterminedBy/DateDetermined` (current) + `_dethistory` →
+    /// `:Determination:Entomology` event nodes + `HAS_DETERMINATION` +
+    /// `DETERMINED_BY` + `OF_TAXON`. Requires Taxonomy + People + Specimens.
+    Determinations,
 }

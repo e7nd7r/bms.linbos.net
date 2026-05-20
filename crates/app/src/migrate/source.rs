@@ -55,15 +55,22 @@ impl Source {
     }
 }
 
-/// Read a column as an optional trimmed-non-empty `String`.
+/// Read a column as an optional trimmed-non-empty `String`. Type-conversion
+/// failures (mixed legacy data — e.g. ints stored as bytes) → `None` instead
+/// of a panic.
 pub fn cell(row: &Row, col: &str) -> Option<String> {
-    row.get::<Option<String>, &str>(col)
+    row.get_opt::<Option<String>, &str>(col)
+        .and_then(|r| r.ok())
         .flatten()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
 
-/// Read an integer-ish column (e.g. `Published`).
+/// Read an integer-ish column (e.g. `Published`). Legacy MySQL is messy —
+/// some int columns hold empty strings (`Bytes("")`); treat conversion
+/// failures and empty values as `None` rather than panicking.
 pub fn cell_i64(row: &Row, col: &str) -> Option<i64> {
-    row.get::<Option<i64>, &str>(col).flatten()
+    row.get_opt::<Option<i64>, &str>(col)
+        .and_then(|r| r.ok())
+        .flatten()
 }

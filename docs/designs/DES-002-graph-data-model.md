@@ -2,7 +2,7 @@
 title: "DES-002: Graph Data Model"
 date: 2026-05-18
 status: in-progress
-iteration: 5
+iteration: 6
 author: Esteban Dorador
 tags: [design, bms, data-model, neo4j, taxonomy, nomenclature, people, migration]
 priority: high
@@ -47,6 +47,15 @@ changelog:
     1:10m, public-domain CC0, bundled under `crates/app/data/`) attached to the ISO
     nodes — `geometryGeojson` string + Neo4j-native `centroid` point + bbox. Verbatim
     and other-scheme `:Area`s reach geometry via `[:SAME_AS]` traversal — no copy.
+  - 2026-05-20 (v6): **Entomology trio decided** (Collections / Specimens / Determinations
+    all → entomology ✅ Phase-B scope), principle-7 namespacing extended
+    (`:CollectionEvent:Entomology`, `:Specimen:Entomology`, `:Determination:Entomology`,
+    `:Note:Entomology`). Shared `PersonnelLookup` resolves heterogeneous legacy
+    attribution FKs (id-string OR ShortName) for `COLLECTED_BY` / `PREPARED_BY` /
+    `DETERMINED_BY`. Locality island un-orphaned (every legacy collection wired via
+    `AT_LOCALITY`). `:Determination` event nodes replace `_specimen.DeterminedBy/
+    DateDetermined` + `_dethistory` with one uniform history (current per-specimen +
+    historical per-`_dethistory` row). 9-concern pipeline end-to-end PASS.
 ---
 
 # DES-002: Graph Data Model
@@ -129,9 +138,9 @@ Architecture).
 | References / Bibliography | core | ✅ (Phase-B scope) |
 | Distribution | core | ✅ (Phase-B scope) |
 | Localities | entomology | ✅ (Phase-B scope; first principle-7 namespacing applied) |
-| Collections / collecting events | entomology | ⬜ |
-| Specimens | entomology | ⬜ |
-| Determinations | entomology | ⬜ |
+| Collections / collecting events | entomology | ✅ (Phase-B scope) |
+| Specimens | entomology | ✅ (Phase-B scope) |
+| Determinations | entomology | ✅ (Phase-B scope) |
 | Authentication | — | ✅ Non-goal (API-layer only; DES-001) |
 
 Borderline allocations (decided defaults, movable): Determination → *entomology*;
@@ -380,31 +389,60 @@ ReferenceNo)`. **Verified against both legacy codebases** (`catalog-admin-app` Y
 
 ---
 
-## Concern: Collections (collecting events) · Entomology ⬜ Scoped
+## Concern: Collections (collecting events) · Entomology ✅ Decided (Phase-B scope)
 
 **Legacy:** `_collection` (`CollectionCode`, `LocalityCode`, `CollectedBy`, dates, `Site`,
 `_Method`, `_Source`, X/Y coords, accuracy, `HostSpcmCode`).
 
-- `:CollectionEvent {collectionId, dateCollected, dateCollEnd, site, method, source,
-  xCoordinate, yCoordinate, xyAccuracy, legacyKey}`.
-- `-[:AT_LOCALITY]->(:Locality)`, `-[:COLLECTED_BY]->(:Agent)`,
-  `<-[:FROM_COLLECTION]-(:Specimen)` (1→N — verified in legacy). `HostSpcmCode` (host/
-  parasite association) — detail pending.
+- **`(:CollectionEvent:Entomology) {collectionId, dateCollected, dateCollEnd, dateCollFlag,
+  dateCollEndFlag, site, method, source, xCoordinate, yCoordinate, xyAccuracy, legacyKey,
+  legacyExtra}`** — principle 7 namespacing.
+- `(:CollectionEvent)-[:AT_LOCALITY]->(:Locality:Entomology)` — **un-orphans the Locality
+  island** built in v5 (every legacy collection resolves a locality).
+- `(:CollectionEvent)-[:COLLECTED_BY]->(:Agent)` — Person|Group via the shared
+  **`PersonnelLookup`** (id-first then ShortName fallback; same dual format the legacy
+  attribution FKs use, surfaced by the harness during F2-07 implementation).
+- `<-[:FROM_COLLECTION]-(:Specimen)` (1→N — verified in legacy).
+- `HostSpcmCode` (host/parasite association across `_specimen` rows) **deferred** —
+  needs a future host-edge wiring once domain priority emerges; carried in `legacyExtra`.
 
 ---
 
-## Concern: Specimens · Entomology ⬜ Scoped
+## Concern: Specimens · Entomology ✅ Decided (Phase-B scope)
 
 **Legacy:** `_specimen`, `_dethistory`, `_specimennotes`.
 
-- `:Specimen {specimenId, abundance, medium, storage, typeStatus, stageSex, dates,
-  legacyKey}`.
-- `-[:FROM_COLLECTION]->(:CollectionEvent)`, `-[:PREPARED_BY]->(:Agent)`,
-  `-[:DEPOSITED_AT]->(:Organization)`, `-[:HAS_DETERMINATION]->(:Determination)`,
-  `-[:HAS_NOTE]->(:Note)`.
-- **`:Determination` event node** `{date, sequence}` `-[:DETERMINED_BY]->(:Agent)`,
-  `-[:OF_TAXON]->(:Taxon)` — replaces `_specimen.DeterminedBy/DateDetermined` + the
-  `_dethistory` trail with one uniform determination history.
+- **`(:Specimen:Entomology) {specimenId, abundance, medium, storage, typeStatus, stageSex,
+  datePrepared, datePrepFlag, legacyKey, legacyExtra}`** — principle 7 namespacing.
+  `SpeciesCode` and `DeterminedBy/DateDetermined` are **not** stored here; they become the
+  most-recent `:Determination` event node (see Determinations).
+- `(:Specimen)-[:FROM_COLLECTION]->(:CollectionEvent:Entomology)`.
+- `(:Specimen)-[:PREPARED_BY]->(:Agent)` — via `PersonnelLookup`.
+- `(:Specimen)-[:DEPOSITED_AT]->(:Organization)` — Organization is the shared core node,
+  deduplicated with People-slice institutions via the same normalised
+  `org|<lower(trim)>` legacyRef (a "Deposited" value not seen via `_personnel.Institution`
+  creates a new `:Organization`).
+- `(:Specimen)-[:HAS_NOTE]->(:Note:Entomology)` from `_specimennotes`.
+- `(:Specimen)-[:CITED_IN]->(:Reference)` — the deferred `_referencelinks` `TableNumber=1`
+  row(s) get wired here (the Specimens slice owns specimen-side citations, per DM-Q5).
+
+---
+
+## Concern: Determinations · Entomology ✅ Decided (Phase-B scope)
+
+**Legacy:** `_specimen.DeterminedBy / DateDetermined / SpeciesCode` (the "current" det per
+specimen) **+** `_dethistory` (past dets).
+
+- **`(:Determination:Entomology) {determinationId, date, dateFlag, current, legacyKey,
+  legacyExtra}`** — principle 7 namespacing. One *current* node per `_specimen` row
+  (legacyRef `det|<SpecimenCode>|current`, `current=true`) **+** one historical node per
+  `_dethistory` row (legacyRef `_dethistory|<id>`, `current=false`). Replaces the
+  `_specimen.Determined*` columns + the `_dethistory` trail with a single uniform history.
+- `(:Specimen)-[:HAS_DETERMINATION]->(:Determination)`,
+  `(:Determination)-[:OF_TAXON]->(:Taxon)`,
+  `(:Determination)-[:DETERMINED_BY]->(:Agent)` (via `PersonnelLookup`).
+- `sequence` is left **derived** (sort by `date` desc at query time + `current=true` is
+  the latest) — keeps the ETL simple; DES-002's `{date, sequence}` shape stays compatible.
 
 ---
 
