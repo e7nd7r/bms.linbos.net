@@ -29,12 +29,15 @@ pub enum Command {
     },
 }
 
-/// Migration concerns, in DES-002 ETL order. Only `taxonomy` is implemented
-/// so far (EPIC001-F2-02); the rest land as the ETL iterates.
+/// Migration concerns, in DES-002 ETL order. Implemented incrementally as the
+/// ETL iterates (the rest land per DES-002 order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Concern {
-    /// Run every implemented concern in order.
+    /// Run every implemented concern in DES-002 order.
     All,
-    /// `_kingdom…_specie` spine → `(:Taxon:<Rank>)` + `HAS_PARENT`.
+    /// `_kingdom…_specie` spine → `(:Taxon:<Rank>)` + `HAS_PARENT` + synonyms.
     Taxonomy,
+    /// `_personnel`/`_Authors`/`_group_personnel` → `:Person`/`:Group`/
+    /// `:Organization` (`:Agent` umbrella) + `HAS_MEMBER`/`AFFILIATED_WITH`.
+    People,
 }
