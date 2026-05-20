@@ -40,4 +40,7 @@ pub enum Concern {
     /// `_personnel`/`_Authors`/`_group_personnel` → `:Person`/`:Group`/
     /// `:Organization` (`:Agent` umbrella) + `HAS_MEMBER`/`AFFILIATED_WITH`.
     People,
+    /// `_projects` + `_project_sp` M2M → `:Project` + `(:Taxon)-[:IN_PROJECT]->`.
+    /// Requires Taxonomy to already be projected (species nodes exist).
+    Projects,
 }
