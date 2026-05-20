@@ -8,6 +8,7 @@
 //! graph. Re-running `bms migrate <concern>` converges to the same result.
 
 mod people;
+mod projects;
 mod sink;
 mod source;
 mod taxonomy;
@@ -26,6 +27,9 @@ pub async fn run(concern: Concern) -> Result<()> {
     }
     if matches!(concern, Concern::All | Concern::People) {
         people::project(&mysql, &neo).await?;
+    }
+    if matches!(concern, Concern::All | Concern::Projects) {
+        projects::project(&mysql, &neo).await?;
     }
 
     tracing::info!("migrate: done");
