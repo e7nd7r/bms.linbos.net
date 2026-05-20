@@ -7,6 +7,7 @@
 //! Stage-1 semantics (DES-001): one-way, idempotent projection into a staging
 //! graph. Re-running `bms migrate <concern>` converges to the same result.
 
+mod people;
 mod sink;
 mod source;
 mod taxonomy;
@@ -19,10 +20,12 @@ pub async fn run(concern: Concern) -> Result<()> {
     let neo = sink::Sink::from_env().await?;
     tracing::info!(?concern, "migrate: connected to MySQL source + Neo4j sink");
 
-    match concern {
-        Concern::All | Concern::Taxonomy => {
-            taxonomy::project(&mysql, &neo).await?;
-        }
+    // DES-002 order. `All` runs every implemented concern in order.
+    if matches!(concern, Concern::All | Concern::Taxonomy) {
+        taxonomy::project(&mysql, &neo).await?;
+    }
+    if matches!(concern, Concern::All | Concern::People) {
+        people::project(&mysql, &neo).await?;
     }
 
     tracing::info!("migrate: done");

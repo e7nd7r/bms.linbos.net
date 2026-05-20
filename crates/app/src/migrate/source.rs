@@ -46,6 +46,13 @@ impl Source {
             .await?;
         Ok(n.unwrap_or(0))
     }
+
+    /// Run a query returning a single integer scalar (e.g. a filtered count).
+    pub async fn scalar_i64(&self, sql: &str) -> Result<i64> {
+        let mut conn = self.pool.get_conn().await?;
+        let n: Option<i64> = conn.query_first(sql).await?;
+        Ok(n.unwrap_or(0))
+    }
 }
 
 /// Read a column as an optional trimmed-non-empty `String`.
