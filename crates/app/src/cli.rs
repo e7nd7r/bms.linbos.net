@@ -65,4 +65,8 @@ pub enum Concern {
     /// `:Determination:Entomology` event nodes + `HAS_DETERMINATION` +
     /// `DETERMINED_BY` + `OF_TAXON`. Requires Taxonomy + People + Specimens.
     Determinations,
+    /// `_images` → `:Image` + `DEPICTS` + `PHOTOGRAPHED_BY`; legacy filesystem
+    /// → S3 bucket (DES-003). Requires Taxonomy + People; legacy media files
+    /// available at `LEGACY_MEDIA_PATH`; MinIO/S3 reachable at `S3_*`.
+    Media,
 }
