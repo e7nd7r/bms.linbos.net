@@ -11,6 +11,7 @@ mod collections;
 mod determinations;
 mod distribution;
 mod localities;
+mod media;
 mod people;
 mod personnel_lookup;
 mod projects;
@@ -55,6 +56,9 @@ pub async fn run(concern: Concern) -> Result<()> {
     }
     if matches!(concern, Concern::All | Concern::Determinations) {
         determinations::project(&mysql, &neo).await?;
+    }
+    if matches!(concern, Concern::All | Concern::Media) {
+        media::project(&mysql, &neo).await?;
     }
 
     tracing::info!("migrate: done");

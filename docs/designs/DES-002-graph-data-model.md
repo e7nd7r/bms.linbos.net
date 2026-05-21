@@ -2,7 +2,7 @@
 title: "DES-002: Graph Data Model"
 date: 2026-05-18
 status: in-progress
-iteration: 6
+iteration: 7
 author: Esteban Dorador
 tags: [design, bms, data-model, neo4j, taxonomy, nomenclature, people, migration]
 priority: high
@@ -56,6 +56,16 @@ changelog:
     `AT_LOCALITY`). `:Determination` event nodes replace `_specimen.DeterminedBy/
     DateDetermined` + `_dethistory` with one uniform history (current per-specimen +
     historical per-`_dethistory` row). 9-concern pipeline end-to-end PASS.
+  - 2026-05-20 (v7): **Media bytes implemented** (DES-003 v3 + v4 realised). `_images` →
+    `:Image` core nodes with `objectKey` / `mime` / `bytes` / `checksum` / `notes` /
+    `legacyFilename`; `(:Image)-[:DEPICTS]->(:Species)` (legacy attaches at species
+    level only) and `(:Image)-[:PHOTOGRAPHED_BY]->(:Person)` (folded-in `_Authors`).
+    S3 keys use the **surrogate ULID** (`originals/<imageId>.<ext>`), preserved across
+    re-runs so URLs are stable — keeps the eventual API/Stage-2 cutover URL-stable.
+    `DEPICTS→:Specimen` remains schema-only/ETL-unpopulated (zero legacy specimen
+    images, verified). Width/height deferred (no image-decode dep in Phase B).
+    **10-concern pipeline end-to-end PASS — Phase-B ETL for the legacy catalog is
+    complete.** Remaining beyond Phase B: Phase-C API (DES-001).
 ---
 
 # DES-002: Graph Data Model

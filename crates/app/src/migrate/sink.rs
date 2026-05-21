@@ -37,6 +37,25 @@ impl Sink {
             Ok(0)
         }
     }
+
+    /// Execute a query returning two string columns and collect them as pairs.
+    /// Used e.g. to read a `legacyKey → surrogateId` map before a DETACH DELETE
+    /// so a re-run can preserve the surrogate id (keeps S3 keys stable).
+    pub async fn string_pairs(
+        &self,
+        cypher_query: &str,
+        a: &str,
+        b: &str,
+    ) -> Result<Vec<(String, String)>> {
+        let mut stream = self.graph.execute(query(cypher_query)).await?;
+        let mut out = Vec::new();
+        while let Some(row) = stream.next().await? {
+            let av: String = row.get(a)?;
+            let bv: String = row.get(b)?;
+            out.push((av, bv));
+        }
+        Ok(out)
+    }
 }
 
 pub use neo4rs::query as cypher;
