@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>BMS Phase-B — Entity Validation Checklist</title>
+<style>
+  :root{--bg:#fafaf7;--fg:#1a1b1d;--muted:#5e636a;--accent:#0a6190;--ok:#1e8c4a;
+        --warn:#b46500;--err:#a31523;--code-bg:#eef2f7;--card:#ffffff;--border:#e3e6ea;}
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+       color:var(--fg);background:var(--bg);padding:0 0 4rem 0;}
+  header{position:sticky;top:0;background:#fff;border-bottom:1px solid var(--border);
+         padding:1rem 2rem;z-index:10}
+  header h1{margin:0 0 .3rem 0;font-size:1.4rem}
+  header .sub{color:var(--muted);font-size:.9rem}
+  nav{padding:.6rem 2rem;background:#fff;border-bottom:1px solid var(--border);
+      font-size:.85rem;display:flex;flex-wrap:wrap;gap:.4rem 1rem}
+  nav a{color:var(--accent);text-decoration:none}
+  nav a:hover{text-decoration:underline}
+  main{max-width:1100px;margin:0 auto;padding:1rem 2rem}
+  section{background:var(--card);border:1px solid var(--border);border-radius:8px;
+          padding:1rem 1.4rem;margin:1rem 0;scroll-margin-top:5rem}
+  h2{margin:.2rem 0 .5rem 0;font-size:1.15rem}
+  h2 .badge{display:inline-block;font-size:.7rem;padding:.1rem .5rem;border-radius:4px;
+            margin-left:.5rem;background:var(--code-bg);color:var(--muted);
+            font-weight:500;vertical-align:middle}
+  h3{margin:1rem 0 .3rem 0;font-size:.95rem;color:var(--muted);
+     text-transform:uppercase;letter-spacing:.04em;font-weight:600}
+  .summary{color:var(--muted);font-size:.9rem;margin:.2rem 0 .8rem 0}
+  ul.checks{list-style:none;padding:0;margin:0}
+  ul.checks li{padding:.45rem 0;border-bottom:1px dashed var(--border);display:flex;
+               gap:.6rem;align-items:flex-start}
+  ul.checks li:last-child{border-bottom:none}
+  ul.checks li input[type=checkbox]{margin-top:.25rem;flex-shrink:0}
+  ul.checks li .body{flex:1}
+  ul.checks li .body .label{font-weight:600}
+  ul.checks li .body .desc{color:var(--muted);font-size:.88rem;margin-top:.1rem}
+  code,pre{font-family:"SF Mono",Menlo,Consolas,monospace;font-size:.83rem}
+  pre{background:var(--code-bg);border-radius:5px;padding:.6rem .8rem;overflow-x:auto;
+      margin:.4rem 0 .6rem 0;border:1px solid var(--border);white-space:pre-wrap}
+  pre code{background:none}
+  code{background:var(--code-bg);padding:1px 4px;border-radius:3px}
+  table.props{border-collapse:collapse;width:100%;margin:.4rem 0}
+  table.props th,table.props td{padding:.3rem .5rem;text-align:left;
+                                border-bottom:1px solid var(--border);font-size:.85rem;
+                                vertical-align:top}
+  table.props th{background:var(--code-bg);color:var(--muted);font-weight:600}
+  table.props td.req{color:var(--err);font-weight:600}
+  table.props td.opt{color:var(--muted)}
+  table.props td.derived{color:var(--accent);font-style:italic}
+  .meta{display:flex;gap:1.5rem;flex-wrap:wrap;font-size:.85rem;color:var(--muted);
+        margin-bottom:.4rem}
+  .meta b{color:var(--fg);font-weight:600}
+  .note{background:#fff8e6;border:1px solid #f0d878;border-radius:4px;
+        padding:.5rem .7rem;margin:.5rem 0;font-size:.85rem}
+  .note.ok{background:#e7f6ee;border-color:#a4d7b6}
+  .note.danger{background:#fde7e7;border-color:#f0a0a0}
+  details{margin:.5rem 0}
+  details summary{cursor:pointer;color:var(--accent);font-size:.85rem}
+  hr{border:none;border-top:1px solid var(--border);margin:1rem 0}
+  footer{padding:2rem;text-align:center;color:var(--muted);font-size:.8rem}
+  .pill{display:inline-block;font-size:.7rem;padding:.05rem .4rem;border-radius:3px;
+        margin-right:.3rem;background:#e0ebf3;color:var(--accent)}
+  .pill.ent{background:#fde2bf;color:var(--warn)}
+  .pill.core{background:#dcebd6;color:var(--ok)}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>BMS — Phase-B Entity Validation Checklist</h1>
+  <div class="sub">Walk entity-by-entity through the migrated graph. Each section
+    carries copy-paste Cypher; the checkboxes persist in your current browser session.
+    Generated against the live staging graph after the F2-08 (Media) slice.</div>
+</header>
+
+<nav>
+  <a href="#global">Global</a>
+  <a href="#taxon">Taxon</a>
+  <a href="#person">Person</a>
+  <a href="#group">Group</a>
+  <a href="#organization">Organization</a>
+  <a href="#project">Project</a>
+  <a href="#reference">Reference</a>
+  <a href="#area">Area</a>
+  <a href="#image">Image</a>
+  <a href="#locality">Locality</a>
+  <a href="#collectionevent">CollectionEvent</a>
+  <a href="#specimen">Specimen</a>
+  <a href="#determination">Determination</a>
+  <a href="#note">Note</a>
+  <a href="#indexing">Indexing</a>
+</nav>
+
+<main>
+
+<!-- =========================  GLOBAL  ========================= -->
+<section id="global">
+  <h2>Global / Pipeline-wide invariants</h2>
+  <div class="summary">Cross-cutting checks that should hold across every entity. Most are
+    already asserted by the ETL <code>validate()</code> pass — re-run here to confirm
+    nothing drifted post-migration.</div>
+
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every node has both a surrogate id and a <code>legacyRef</code></div>
+      <div class="desc">Principle 1: <code>*Id</code> ULID + indexed legacy business key.</div>
+      <pre><code>MATCH (n) WHERE NOT n:Agent AND NOT n:Entomology AND NOT n:Taxon
+WITH n, [k IN keys(n) WHERE k ENDS WITH 'Id'] AS idkeys
+WHERE idkeys = [] OR n.legacyRef IS NULL
+RETURN labels(n), count(*) AS missing_identity LIMIT 25;</code></pre>
+    </div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">No duplicate <code>legacyRef</code> across the graph</div>
+      <pre><code>MATCH (n) WHERE n.legacyRef IS NOT NULL
+WITH n.legacyRef AS r, count(*) AS c WHERE c > 1
+RETURN r, c LIMIT 25;</code></pre>
+    </div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">ULID timestamp aligns with <code>createdAt</code> (≤ a few seconds)</div>
+      <div class="desc">ULID first 10 Crockford-base32 chars = 48-bit ms timestamp.
+        Neo4j has no base32 decode built in — copy a sample of ULIDs and validate offline,
+        or add an APOC-based check later. For now spot-check 10 nodes per label.</div>
+      <pre><code>// Sample to compare manually (decode the first 10 chars of *Id offline)
+MATCH (n) WHERE NOT n:Agent AND NOT n:Entomology
+WITH labels(n) AS lbl, n LIMIT 5
+WITH lbl, [k IN keys(n) WHERE k ENDS WITH 'Id'][0] AS idkey, n
+RETURN lbl, n[idkey] AS ulid, n.createdAt AS createdAt LIMIT 10;</code></pre>
+      <details><summary>Decode a ULID prefix → ms (Python)</summary>
+<pre><code>import base64
+ALPHA = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+def decode_ts(ulid):
+    s = ulid.upper()[:10]
+    ts = 0
+    for c in s: ts = ts * 32 + ALPHA.index(c)
+    return ts  # ms since epoch
+print(decode_ts("01KS30272YPP0RPVPC74139TGS"))</code></pre></details>
+    </div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Provenance complete (<code>createdAt</code>, <code>updatedAt</code>, <code>updatedBy</code>)</div>
+      <pre><code>MATCH (n) WHERE n.legacyRef IS NOT NULL
+  AND (n.createdAt IS NULL OR n.updatedAt IS NULL OR n.updatedBy IS NULL)
+RETURN labels(n), count(*) LIMIT 25;</code></pre>
+    </div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">No <code>:Agent</code> on <code>:Organization</code></div>
+      <pre><code>MATCH (o:Organization) WHERE o:Agent RETURN count(o);   // expect 0</code></pre>
+    </div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">No <code>SYNONYM_OF</code> chains (target must be accepted)</div>
+      <pre><code>MATCH (:Taxon)-[:SYNONYM_OF]->(a:Taxon)-[:SYNONYM_OF]->()
+RETURN count(a) AS chained;  // expect 0</code></pre>
+    </div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label"><code>HAS_PARENT</code> ordinal invariant (parent rank above child)</div>
+      <pre><code>MATCH (c:Taxon)-[:HAS_PARENT]->(p:Taxon)
+WHERE p.rankOrdinal >= c.rankOrdinal RETURN count(*); // expect 0</code></pre>
+    </div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Synonym taxa carry no <code>HAS_PARENT</code> spine edge</div>
+      <pre><code>MATCH (s:Taxon {status:'synonym'})-[:HAS_PARENT]->() RETURN count(s); // expect 0</code></pre>
+    </div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">No orphan nodes (label-aware sanity)</div>
+      <div class="desc">Excludes :Area schemes — verbatim Area nodes have no required
+        WITHIN; geometry-bearing ISO Area nodes do.</div>
+      <pre><code>MATCH (n) WHERE NOT (n)--() AND NOT n:Taxon AND NOT n:Person AND NOT n:Group
+  AND NOT n:Organization AND NOT n:Project AND NOT n:Reference AND NOT n:Area
+RETURN labels(n), count(*) LIMIT 10;</code></pre>
+    </div></li>
+  </ul>
+</section>
+
+<!-- =========================  TAXON  ========================= -->
+<section id="taxon">
+  <h2>Taxon <span class="badge">core ✅</span></h2>
+  <div class="meta">
+    <span><b>Labels:</b> <code>:Taxon</code> + one rank label (<code>:Kingdom</code> … <code>:Species</code> + optionals)</span>
+    <span><b>Surrogate id:</b> <code>taxonId</code></span>
+    <span><b>Business key:</b> <code>legacyRef = "&lt;table&gt;|&lt;pk&gt;"</code></span>
+    <span><b>Source tables:</b> <code>_kingdom…_specie</code></span>
+  </div>
+
+  <h3>Properties</h3>
+  <table class="props">
+    <tr><th>Property</th><th>Type</th><th>Required</th><th>Notes</th></tr>
+    <tr><td><code>taxonId</code></td><td>ULID</td><td class="req">yes</td><td>surrogate</td></tr>
+    <tr><td><code>legacyRef</code> / <code>legacySource</code> / <code>legacyKey</code></td><td>string</td><td class="req">yes</td><td>business key</td></tr>
+    <tr><td><code>rank</code> / <code>rankOrdinal</code></td><td>string/int</td><td class="req">yes</td><td>also encoded as 2nd label</td></tr>
+    <tr><td><code>canonicalName</code></td><td>string</td><td class="req">yes</td><td>indexed</td></tr>
+    <tr><td><code>scientificName</code></td><td>string</td><td class="req">yes</td><td>incl. parent for species</td></tr>
+    <tr><td><code>status</code></td><td>'accepted' or 'synonym'</td><td class="req">yes</td><td><i>could be derived</i> from <code>:SYNONYM_OF</code> (Phase-B note)</td></tr>
+    <tr><td><code>nameAuthorship</code></td><td>string</td><td class="opt">opt</td><td>verbatim (DM-Q1)</td></tr>
+    <tr><td><code>commonName</code> / <code>published</code></td><td>string/int</td><td class="opt">opt</td><td>species only</td></tr>
+    <tr><td><code>legacyExtra</code></td><td>JSON string</td><td class="opt">opt</td><td>Custom*</td></tr>
+  </table>
+
+  <h3>Checks</h3>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every taxon has exactly one rank label</div>
+      <pre><code>MATCH (t:Taxon)
+WITH t, [l IN labels(t) WHERE l <> 'Taxon'] AS ranks
+WHERE size(ranks) <> 1 RETURN labels(t), count(*) LIMIT 25;</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Status flag matches edge topology</div>
+      <pre><code>MATCH (t:Taxon {status:'synonym'}) WHERE NOT (t)-[:SYNONYM_OF]->() RETURN count(t);
+MATCH (t:Taxon {status:'accepted'}) WHERE (t)-[:SYNONYM_OF]->() RETURN count(t);
+// both expect 0 (or surfaces the dangling ValidSpCode case)</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">No taxon with multiple parents</div>
+      <pre><code>MATCH (c:Taxon)-[:HAS_PARENT]->() WITH c, count(*) AS n WHERE n > 1
+RETURN c.scientificName, n LIMIT 25;  // expect 0</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Empty-property inventory (decide drop vs keep)</div>
+      <pre><code>UNWIND ['nameAuthorship','commonName','published','legacyExtra'] AS p
+MATCH (t:Taxon) WITH p, count(t) AS total,
+  sum(CASE WHEN t[p] IS NULL OR t[p] = '' THEN 1 ELSE 0 END) AS empty
+RETURN p, empty, total, round(100.0*empty/total,1) AS pct_empty
+ORDER BY pct_empty DESC;</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  PERSON  ========================= -->
+<section id="person">
+  <h2>Person <span class="badge">core ✅</span> <span class="pill">+ :Agent umbrella</span></h2>
+  <div class="meta">
+    <span><b>Surrogate id:</b> <code>personId</code></span>
+    <span><b>legacyRef:</b> <code>_personnel|&lt;ShortName&gt;</code> or <code>_Authors|&lt;id&gt;</code></span>
+    <span><b>Source:</b> <code>_personnel</code> (non-group) + <code>_Authors</code></span>
+  </div>
+
+  <h3>Properties</h3>
+  <table class="props">
+    <tr><th>Property</th><th>Required</th><th>Notes</th></tr>
+    <tr><td><code>personId</code>, <code>legacyRef</code>, <code>legacySource</code>, <code>legacyKey</code></td><td class="req">yes</td><td></td></tr>
+    <tr><td><code>fullName</code></td><td class="req">yes</td><td>derived: first+last or title or shortName</td></tr>
+    <tr><td><code>firstName</code>, <code>lastName</code>, <code>title</code>, <code>email</code>, <code>address</code>, <code>country</code>, <code>phone</code></td><td class="opt">opt</td><td>per personnel row</td></tr>
+    <tr><td><code>legacyId</code></td><td class="opt">opt</td><td><code>_personnel.id</code></td></tr>
+  </table>
+
+  <h3>Checks</h3>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">All persons carry <code>:Agent</code></div>
+      <pre><code>MATCH (p:Person) WHERE NOT p:Agent RETURN count(p);  // expect 0</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Empty-property inventory</div>
+      <pre><code>UNWIND ['firstName','lastName','title','email','address','country','phone','legacyExtra'] AS p
+MATCH (n:Person) WITH p, count(n) AS total,
+  sum(CASE WHEN n[p] IS NULL OR n[p] = '' THEN 1 ELSE 0 END) AS empty
+RETURN p, empty, total, round(100.0*empty/total,1) AS pct_empty
+ORDER BY pct_empty DESC;</code></pre>
+      <div class="note">If a column is &gt;95% empty, candidate to fold into <code>legacyExtra</code>
+        or drop entirely. Capture decisions in a follow-up.</div></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Photographer (_Authors) vs personnel-person populations overlap</div>
+      <div class="desc">DM-Q4 dedup: same human likely exists in both — flag candidate merges.</div>
+      <pre><code>MATCH (a:Person {legacySource:'_Authors'}), (p:Person {legacySource:'_personnel'})
+WHERE toLower(a.fullName) = toLower(p.fullName)
+RETURN a.fullName, count(*) LIMIT 25;</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  GROUP  ========================= -->
+<section id="group">
+  <h2>Group <span class="badge">core ✅</span> <span class="pill">+ :Agent</span></h2>
+  <div class="meta">
+    <span><b>Surrogate id:</b> <code>groupId</code></span>
+    <span><b>Source:</b> <code>_personnel</code> WHERE <code>_Group = 1</code></span>
+  </div>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">All groups carry <code>:Agent</code></div>
+      <pre><code>MATCH (g:Group) WHERE NOT g:Agent RETURN count(g);  // 0</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Membership integrity — every HAS_MEMBER endpoint exists</div>
+      <pre><code>MATCH (g:Group)-[r:HAS_MEMBER]->(p)
+WHERE NOT p:Person RETURN count(r); // 0</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Empty-property inventory</div>
+      <pre><code>UNWIND ['name','legacyShortName','legacyExtra'] AS p
+MATCH (n:Group) WITH p, count(n) AS total,
+  sum(CASE WHEN n[p] IS NULL OR n[p] = '' THEN 1 ELSE 0 END) AS empty
+RETURN p, empty, total ORDER BY empty DESC;</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  ORGANIZATION  ========================= -->
+<section id="organization">
+  <h2>Organization <span class="badge">core ✅</span></h2>
+  <div class="meta">
+    <span><b>Surrogate id:</b> <code>orgId</code></span>
+    <span><b>legacyRef:</b> <code>org|&lt;lower(trim(name))&gt;</code> (deduped from <code>_personnel.Institution</code> + <code>_specimen.Deposited</code>)</span>
+  </div>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Organizations are NOT agents</div>
+      <pre><code>MATCH (o:Organization) WHERE o:Agent RETURN count(o);  // 0</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Each org is referenced (no purely-orphan org rows)</div>
+      <pre><code>MATCH (o:Organization) WHERE NOT (o)--() RETURN o.name, count(*) LIMIT 25;</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Empty-property inventory</div>
+      <pre><code>UNWIND ['name','country'] AS p MATCH (n:Organization)
+WITH p, count(n) AS total, sum(CASE WHEN n[p] IS NULL OR n[p]='' THEN 1 ELSE 0 END) AS empty
+RETURN p, empty, total ORDER BY empty DESC;</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  PROJECT  ========================= -->
+<section id="project">
+  <h2>Project <span class="badge">core ✅</span></h2>
+  <div class="meta">
+    <span><b>Surrogate id:</b> <code>projectId</code></span>
+    <span><b>Source:</b> <code>_projects</code></span>
+    <span><b>Count:</b> 2 (LINBOS, Cerambícidos México)</span>
+  </div>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every project has an alias (used for API filtering)</div>
+      <pre><code>MATCH (p:Project) WHERE p.alias IS NULL OR p.alias = '' RETURN count(p); // 0</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">IN_PROJECT count reconciles with legacy</div>
+      <pre><code>MATCH ()-[r:IN_PROJECT]->() RETURN count(r);  // expect 4627</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  REFERENCE  ========================= -->
+<section id="reference">
+  <h2>Reference <span class="badge">core ✅ (Phase-B scope)</span></h2>
+  <div class="meta">
+    <span><b>Surrogate id:</b> <code>referenceId</code></span>
+    <span><b>Source:</b> <code>_reference</code></span>
+  </div>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Required basics present</div>
+      <pre><code>MATCH (r:Reference) WHERE r.title IS NULL OR r.title = ''
+   OR r.referenceType IS NULL OR r.referenceType = ''
+RETURN count(r), collect(r.legacyKey)[..10];</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Year is a 4-digit number where present</div>
+      <pre><code>MATCH (r:Reference) WHERE r.year IS NOT NULL AND r.year <> ''
+  AND NOT r.year =~ '\\d{4}'
+RETURN r.legacyKey, r.year LIMIT 25;</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Empty-property inventory (drop candidates)</div>
+      <pre><code>UNWIND ['title','journalOrEditedBook','volume','pages','year','placePublished',
+        'publisher','url','authorVerbatim','editorVerbatim','family','legacyExtra'] AS p
+MATCH (n:Reference)
+WITH p, count(n) AS total,
+     sum(CASE WHEN n[p] IS NULL OR n[p]='' THEN 1 ELSE 0 END) AS empty
+RETURN p, empty, total, round(100.0*empty/total,1) AS pct_empty
+ORDER BY pct_empty DESC;</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Orphan refs (cited by nothing) — surface, don't drop</div>
+      <pre><code>MATCH (r:Reference) WHERE NOT (r)<-[:CITED_IN]-() RETURN count(r);</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  AREA  ========================= -->
+<section id="area">
+  <h2>Area <span class="badge">core ✅ (Phase-B scope)</span></h2>
+  <div class="meta">
+    <span><b>Surrogate id:</b> <code>areaId</code></span>
+    <span><b>legacyRef:</b> <code>area|&lt;scheme&gt;|&lt;code&gt;</code></span>
+    <span><b>Schemes:</b> <code>linbos-mx-state</code>, <code>iso-3166-1</code>, <code>iso-3166-2</code></span>
+  </div>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Inventory by scheme</div>
+      <pre><code>MATCH (a:Area) RETURN a.scheme, count(a) ORDER BY count(a) DESC;</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">ISO subdivs all have geometry; verbatim none have geometry</div>
+      <pre><code>MATCH (a:Area {scheme:'iso-3166-2'}) WHERE a.geometryGeojson IS NULL RETURN count(a); // 0
+MATCH (a:Area {scheme:'linbos-mx-state'}) WHERE a.geometryGeojson IS NOT NULL RETURN count(a); // 0</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every verbatim area has SAME_AS to ISO (except "M" junk token)</div>
+      <pre><code>MATCH (v:Area {scheme:'linbos-mx-state'})
+WHERE NOT (v)-[:SAME_AS]->(:Area {scheme:'iso-3166-2'})
+RETURN v.code, v.name;  // expect just the "M" orphan</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Stored GeoJSON is a RFC 7946 Feature (cross-engine renderable)</div>
+      <pre><code>MATCH (a:Area) WHERE a.geometryGeojson IS NOT NULL
+  AND NOT a.geometryGeojson STARTS WITH '{"bbox":' AND NOT a.geometryGeojson STARTS WITH '{"type":"Feature"'
+RETURN count(a); // 0 expected (every value should be a Feature)</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Centroid is set on geometry-bearing nodes</div>
+      <pre><code>MATCH (a:Area) WHERE a.geometryGeojson IS NOT NULL AND a.centroid IS NULL
+RETURN a.code; // 0 expected</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  IMAGE  ========================= -->
+<section id="image">
+  <h2>Image <span class="badge">core ✅ (Phase-B scope)</span></h2>
+  <div class="meta">
+    <span><b>Surrogate id:</b> <code>imageId</code></span>
+    <span><b>legacyRef:</b> <code>_images|&lt;id&gt;</code></span>
+    <span><b>S3 key:</b> <code>originals/&lt;imageId&gt;.&lt;ext&gt;</code></span>
+  </div>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">objectKey contains imageId (re-key invariant)</div>
+      <pre><code>MATCH (i:Image) WHERE NOT i.objectKey CONTAINS i.imageId
+RETURN i.legacyKey, i.objectKey LIMIT 10; // 0 expected</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Bytes/checksum present unless file was missing on disk</div>
+      <pre><code>MATCH (i:Image) WHERE i.bytes = 0 OR i.checksum = ''
+RETURN count(i) AS missing_on_disk; // ~19 (legacy backup gap)</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every image attaches to a real species</div>
+      <pre><code>MATCH (i:Image) WHERE NOT (i)-[:DEPICTS]->(:Species) RETURN count(i);</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Empty-property inventory</div>
+      <pre><code>UNWIND ['notes','mime','legacyFilename'] AS p MATCH (n:Image)
+WITH p, count(n) AS total, sum(CASE WHEN n[p] IS NULL OR n[p]='' THEN 1 ELSE 0 END) AS empty
+RETURN p, empty, total, round(100.0*empty/total,1) AS pct_empty ORDER BY pct_empty DESC;</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">No duplicate checksum across distinct imageIds (potential dup detection)</div>
+      <pre><code>MATCH (i:Image) WHERE i.checksum <> ''
+WITH i.checksum AS c, collect(i.imageId) AS ids WHERE size(ids) > 1
+RETURN c, size(ids), ids[..3] LIMIT 25;</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  LOCALITY  ========================= -->
+<section id="locality">
+  <h2>Locality <span class="badge ent">entomology ✅</span></h2>
+  <div class="meta">
+    <span><b>Labels:</b> <code>:Locality:Entomology</code> (principle 7)</span>
+    <span><b>Surrogate id:</b> <code>localityId</code></span>
+  </div>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every :Locality carries :Entomology</div>
+      <pre><code>MATCH (l:Locality) WHERE NOT l:Entomology RETURN count(l); // 0</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Each locality has at least one collection event (post-Collections slice)</div>
+      <pre><code>MATCH (l:Locality:Entomology) WHERE NOT ()-[:AT_LOCALITY]->(l)
+RETURN count(l) AS unused_localities;  // surfaces never-collected sites</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Coordinate sanity (when present)</div>
+      <pre><code>MATCH (l:Locality:Entomology)
+WHERE (l.latitude IS NOT NULL AND l.latitude <> '' AND NOT l.latitude =~ '-?\\d+(\\.\\d+)?')
+   OR (l.longitude IS NOT NULL AND l.longitude <> '' AND NOT l.longitude =~ '-?\\d+(\\.\\d+)?')
+RETURN l.legacyKey, l.latitude, l.longitude LIMIT 25;</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Empty-property inventory</div>
+      <pre><code>UNWIND ['country','stateProvince','district','latitude','longitude','elevation',
+        'latLongAccuracy','altCoordinate1','altCoordinate2','altCoordinate3','legacyExtra'] AS p
+MATCH (n:Locality:Entomology) WITH p, count(n) AS total,
+  sum(CASE WHEN n[p] IS NULL OR n[p]='' THEN 1 ELSE 0 END) AS empty
+RETURN p, empty, total, round(100.0*empty/total,1) AS pct_empty ORDER BY pct_empty DESC;</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  COLLECTIONEVENT  ========================= -->
+<section id="collectionevent">
+  <h2>CollectionEvent <span class="badge ent">entomology ✅</span></h2>
+  <div class="meta">
+    <span><b>Labels:</b> <code>:CollectionEvent:Entomology</code></span>
+    <span><b>Surrogate id:</b> <code>collectionId</code></span>
+  </div>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every event has its :Entomology label</div>
+      <pre><code>MATCH (c:CollectionEvent) WHERE NOT c:Entomology RETURN count(c); // 0</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Edge fan-out reconciles with source</div>
+      <pre><code>MATCH ()-[r:AT_LOCALITY]->() RETURN count(r);     // expect ~7152
+MATCH ()-[r:COLLECTED_BY]->() RETURN count(r);    // expect ~7152
+MATCH (c:CollectionEvent)<-[r:FROM_COLLECTION]-() RETURN count(r); // expect ~19976</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Empty-property inventory</div>
+      <pre><code>UNWIND ['dateCollected','dateCollEnd','dateCollFlag','dateCollEndFlag',
+        'site','method','source','xCoordinate','yCoordinate','xyAccuracy','legacyExtra'] AS p
+MATCH (n:CollectionEvent:Entomology) WITH p, count(n) AS total,
+  sum(CASE WHEN n[p] IS NULL OR n[p]='' THEN 1 ELSE 0 END) AS empty
+RETURN p, empty, total, round(100.0*empty/total,1) AS pct_empty ORDER BY pct_empty DESC;</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  SPECIMEN  ========================= -->
+<section id="specimen">
+  <h2>Specimen <span class="badge ent">entomology ✅</span></h2>
+  <div class="meta">
+    <span><b>Labels:</b> <code>:Specimen:Entomology</code></span>
+    <span><b>Surrogate id:</b> <code>specimenId</code></span>
+  </div>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every specimen carries :Entomology</div>
+      <pre><code>MATCH (s:Specimen) WHERE NOT s:Entomology RETURN count(s); // 0</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every specimen has at least one :Determination</div>
+      <pre><code>MATCH (s:Specimen) WHERE NOT (s)-[:HAS_DETERMINATION]->() RETURN count(s);</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">FROM_COLLECTION points at exactly one CollectionEvent</div>
+      <pre><code>MATCH (s:Specimen)-[:FROM_COLLECTION]->() WITH s, count(*) AS n WHERE n > 1
+RETURN count(s);</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Empty-property inventory</div>
+      <pre><code>UNWIND ['abundance','medium','storage','typeStatus','stageSex',
+        'datePrepared','datePrepFlag','legacyExtra'] AS p
+MATCH (n:Specimen:Entomology) WITH p, count(n) AS total,
+  sum(CASE WHEN n[p] IS NULL OR n[p]='' THEN 1 ELSE 0 END) AS empty
+RETURN p, empty, total, round(100.0*empty/total,1) AS pct_empty ORDER BY pct_empty DESC;</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  DETERMINATION  ========================= -->
+<section id="determination">
+  <h2>Determination <span class="badge ent">entomology ✅</span></h2>
+  <div class="meta">
+    <span><b>Labels:</b> <code>:Determination:Entomology</code></span>
+    <span><b>Surrogate id:</b> <code>determinationId</code></span>
+  </div>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Exactly one "current" determination per specimen</div>
+      <pre><code>MATCH (s:Specimen)-[:HAS_DETERMINATION]->(d:Determination {current:true})
+WITH s, count(d) AS n WHERE n <> 1
+RETURN s.legacyKey, n LIMIT 25;</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every determination targets a taxon</div>
+      <pre><code>MATCH (d:Determination) WHERE NOT (d)-[:OF_TAXON]->()
+RETURN count(d) AS no_taxon;  // surfaces orphan dets (2 dethistory rows known)</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">DETERMINED_BY edge resolves an :Agent (Person|Group)</div>
+      <pre><code>MATCH (d:Determination)-[:DETERMINED_BY]->(x) WHERE NOT x:Agent
+RETURN count(d);  // 0</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  NOTE  ========================= -->
+<section id="note">
+  <h2>Note <span class="badge ent">entomology ✅</span></h2>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Every note attaches to a specimen</div>
+      <pre><code>MATCH (n:Note:Entomology) WHERE NOT (:Specimen)-[:HAS_NOTE]->(n) RETURN count(n); // 0</code></pre></div></li>
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Notes have text</div>
+      <pre><code>MATCH (n:Note:Entomology) WHERE n.text IS NULL OR n.text = '' RETURN count(n);</code></pre></div></li>
+  </ul>
+</section>
+
+<!-- =========================  INDEXING  ========================= -->
+<section id="indexing">
+  <h2>Indexing — already in place + recommended optimizations</h2>
+
+  <h3>Already created (uniqueness constraints &amp; explicit indexes)</h3>
+  <pre><code>// run `SHOW CONSTRAINTS` and `SHOW INDEXES` to inspect the live state
+// these were created by the ETL `ensure_constraints` calls:
+taxon_legacy_ref, taxon_id, taxon_canonical
+person_ref, person_id
+group_ref, group_id
+org_ref, org_id
+project_ref, project_id
+reference_ref, reference_id, reference_year
+area_ref, area_id, area_scheme_code
+image_ref, image_id, image_object_key
+locality_ent_ref, locality_id
+collevent_ent_ref, collevent_id
+specimen_ent_ref, specimen_id
+det_ent_ref, det_id
+note_ent_ref</code></pre>
+
+  <h3>Recommended additions (by likely API query shape)</h3>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Full-text search</div>
+      <div class="desc">Catalog search on names + bibliography + organisation.</div>
+      <pre><code>CREATE FULLTEXT INDEX taxon_search IF NOT EXISTS
+  FOR (n:Taxon) ON EACH [n.scientificName, n.canonicalName, n.commonName, n.nameAuthorship];
+CREATE FULLTEXT INDEX reference_search IF NOT EXISTS
+  FOR (n:Reference) ON EACH [n.title, n.authorVerbatim, n.journalOrEditedBook];
+CREATE FULLTEXT INDEX person_search IF NOT EXISTS
+  FOR (n:Person) ON EACH [n.fullName, n.lastName, n.firstName];
+CREATE FULLTEXT INDEX org_search IF NOT EXISTS
+  FOR (n:Organization) ON EACH [n.name];</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Range/equality indexes (likely filters)</div>
+      <pre><code>CREATE INDEX taxon_status IF NOT EXISTS FOR (t:Taxon) ON (t.status);
+CREATE INDEX taxon_rank IF NOT EXISTS FOR (t:Taxon) ON (t.rank);
+CREATE INDEX specimen_type_status IF NOT EXISTS FOR (s:Specimen) ON (s.typeStatus);
+CREATE INDEX determination_date IF NOT EXISTS FOR (d:Determination) ON (d.date);
+CREATE INDEX determination_current IF NOT EXISTS FOR (d:Determination) ON (d.current);
+CREATE INDEX image_checksum IF NOT EXISTS FOR (i:Image) ON (i.checksum); // dup detection
+CREATE INDEX area_code IF NOT EXISTS FOR (a:Area) ON (a.code);
+CREATE INDEX collection_date IF NOT EXISTS FOR (c:CollectionEvent) ON (c.dateCollected);</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Relationship-property indexes (Neo4j 5.x supports rel indexes)</div>
+      <pre><code>// CITED_IN is high cardinality — index on the relationship endpoints' label is implicit;
+// no per-edge property to index right now. Once we add `{seq}` on AUTHORED_BY (DM-Q8),
+// or `{date}` on edges, those become useful.</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Drop / unused-index audit</div>
+      <pre><code>// Inspect lookups vs. index activity once the API is up; drop unused indexes
+// post-Phase-C with `DROP INDEX <name> IF EXISTS`.
+SHOW INDEXES YIELD name, labelsOrTypes, properties, lastRead, readCount;</code></pre></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Composite / NODE-KEY upgrades (Enterprise only — note)</div>
+      <div class="desc">If we later move to Neo4j Enterprise, several `legacyRef` uniqueness
+        constraints could become composite NODE KEY constraints on
+        <code>(legacySource, legacyKey)</code> for richer integrity. Phase-B uses the single
+        `legacyRef` string for CE compatibility.</div></div></li>
+  </ul>
+
+  <h3>Empty-column decisions: process</h3>
+  <ul class="checks">
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Per-entity empty-column inventory walked through</div>
+      <div class="desc">For each property reported ≥95% empty: pick one — (a) drop entirely,
+        (b) move to <code>legacyExtra</code> JSON blob (principle 4), (c) keep as-is
+        because future workflows will populate it. Record the decision per entity.</div></div></li>
+
+    <li><input type="checkbox" /><div class="body">
+      <div class="label">Open follow-up items captured (DM-Q tracking)</div>
+      <div class="desc">DM-Q8 authorship enrichment, DM-Q9 image editorial metadata,
+        DM-Q10 geometry-format validation — link any new empty-column decision back to
+        existing DM-Qs where the rationale already lives.</div></div></li>
+  </ul>
+</section>
+
+</main>
+
+<footer>
+  BMS · <code>docs/validation/phase-b-entity-checklist.html</code> · generated post-F2-08 ·
+  state on this page is browser-local (no JS persistence).
+</footer>
+
+</body>
+</html>
