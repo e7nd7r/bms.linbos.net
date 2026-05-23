@@ -1,14 +1,26 @@
 ---
 title: "DES-003: Media & File Management (Feature)"
 date: 2026-05-18
-status: draft
+status: superseded
+superseded_by: DES-008
 iteration: 4
 author: Esteban Dorador
-tags: [design, bms, media, s3, watermark, file-management, feature]
+tags: [design, bms, media, s3, watermark, file-management, feature, superseded]
 priority: medium
 related_adrs: []
-related_designs: [DES-001, DES-002]
+related_designs: [DES-001, DES-002, DES-008]
 changelog:
+  - 2026-05-22 (header): **Superseded by [DES-008 — Multi-Modal Media
+    Pipeline](DES-008-multi-modal-media.md).** DES-003 only covered
+    images; DES-008 generalises the model + API semantics for image,
+    audio, video, and 3D media types (with image as the only concrete
+    v1 implementation). The image-specific decisions documented here —
+    ULID-keyed S3 paths, presigned-redirect serving, stable re-run
+    via preserved `imageId` map, watermark-out-of-scope — are
+    preserved in DES-008 as the concrete `:Image` instantiation of
+    the broader polymorphic model. No image-shipped behaviour
+    changes. DES-003 is kept for audit trail; new readers should go
+    directly to DES-008.
   - 2026-05-18 (v1): Created as a dedicated feature design — media object storage,
     upload/serving, per-project watermarking, renditions, CDN, and legacy
     filesystem→S3 migration. Pulled out of the DES-002 Media concern (which now keeps
