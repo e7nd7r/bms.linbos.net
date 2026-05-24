@@ -159,14 +159,18 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         .await?;
         n_images += 1;
 
+        // DES-002.001: cross-MATCH targets switch to researcher codes —
+        //   :Species by taxonCode, :Person by personCode (the _Authors person
+        //   now has personCode = "author-<legacyId>"). :Image stays on
+        //   legacyRef until F0-06 (DES-002.003 / DES-008).
         if let Some(sp) = cell(&row, "SpeciesCode") {
             neo.run(
                 cypher(
-                    "MATCH (i:Image {legacyRef:$i}) MATCH (s:Species {legacyRef:$s})
+                    "MATCH (i:Image {legacyRef:$i}) MATCH (s:Species {taxonCode:$s})
                      MERGE (i)-[:DEPICTS]->(s)",
                 )
                 .param("i", legacy_ref.clone())
-                .param("s", format!("_specie|{sp}")),
+                .param("s", sp),
             )
             .await?;
             attempted_depicts += 1;
@@ -174,11 +178,11 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         if let Some(aid) = cell_i64(&row, "author_id") {
             neo.run(
                 cypher(
-                    "MATCH (i:Image {legacyRef:$i}) MATCH (p:Person {legacyRef:$p})
+                    "MATCH (i:Image {legacyRef:$i}) MATCH (p:Person {personCode:$p})
                      MERGE (i)-[:PHOTOGRAPHED_BY]->(p)",
                 )
                 .param("i", legacy_ref)
-                .param("p", format!("_Authors|{aid}")),
+                .param("p", format!("author-{aid}")),
             )
             .await?;
             attempted_photo += 1;

@@ -30,6 +30,10 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     let personnel = PersonnelLookup::load(src).await?;
 
     // --- "current" determination from each _specimen row.
+    // DES-002.001: cross-MATCHes now use researcher codes:
+    //   Specimen by specimenCode, Taxon by taxonCode, Agent by agentCode.
+    // Determination is a non-top entity (no researcher code); the freshly-
+    // minted determinationId is its only stable handle within the run.
     let mut n_current = 0i64;
     let mut att_has = 0i64;
     let mut att_of = 0i64;
@@ -39,20 +43,19 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         .await?
     {
         let Some(sc) = cell(&row, "SpecimenCode") else { continue };
-        let det_ref = format!("det|{sc}|current");
         let sp_code = cell(&row, "SpeciesCode").unwrap_or_default();
         let det_by = cell(&row, "DeterminedBy").unwrap_or_default();
         let det_date = cell(&row, "DateDetermined").unwrap_or_default();
         let det_flag = cell(&row, "DateDetFlag").unwrap_or_default();
-        upsert_det(neo, &det_ref, true, &det_date, &det_flag).await?;
-        link(neo, "HAS_DETERMINATION", "Specimen", &format!("_specimen|{sc}"), "Determination", &det_ref).await?;
+        let det_id = create_det(neo, true, &det_date, &det_flag).await?;
+        link(neo, "HAS_DETERMINATION", "Specimen", "specimenCode", &sc, "Determination", "determinationId", &det_id).await?;
         att_has += 1;
         if !sp_code.is_empty() {
-            link(neo, "OF_TAXON", "Determination", &det_ref, "Taxon", &format!("_specie|{sp_code}")).await?;
+            link(neo, "OF_TAXON", "Determination", "determinationId", &det_id, "Taxon", "taxonCode", &sp_code).await?;
             att_of += 1;
         }
-        if let Some(agent_ref) = (!det_by.is_empty()).then(|| personnel.resolve(&det_by)).flatten() {
-            link(neo, "DETERMINED_BY", "Determination", &det_ref, "Agent", &agent_ref).await?;
+        if let Some(agent_code) = (!det_by.is_empty()).then(|| personnel.resolve(&det_by)).flatten() {
+            link(neo, "DETERMINED_BY", "Determination", "determinationId", &det_id, "Agent", "agentCode", &agent_code).await?;
             att_by += 1;
         }
         n_current += 1;
@@ -61,25 +64,26 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     // --- historical determinations from _dethistory.
     let mut n_hist = 0i64;
     for row in src.rows("SELECT * FROM `_dethistory`").await? {
-        let Some(id) = cell_i64(&row, "id") else {
+        let Some(_id) = cell_i64(&row, "id") else {
             continue;
         };
         let Some(sc) = cell(&row, "SpecimenCode") else {
             continue;
         };
-        let det_ref = format!("_dethistory|{id}");
         let sp_code = cell(&row, "SpeciesCode").unwrap_or_default();
         let det_by = cell(&row, "DeterminedBy").unwrap_or_default();
         let det_date = cell(&row, "DateDetermined").unwrap_or_default();
         let det_flag = cell(&row, "DateDetFlag").unwrap_or_default();
-        upsert_det(neo, &det_ref, false, &det_date, &det_flag).await?;
+        let det_id = create_det(neo, false, &det_date, &det_flag).await?;
         link(
             neo,
             "HAS_DETERMINATION",
             "Specimen",
-            &format!("_specimen|{sc}"),
+            "specimenCode",
+            &sc,
             "Determination",
-            &det_ref,
+            "determinationId",
+            &det_id,
         )
         .await?;
         att_has += 1;
@@ -88,14 +92,16 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
                 neo,
                 "OF_TAXON",
                 "Determination",
-                &det_ref,
+                "determinationId",
+                &det_id,
                 "Taxon",
-                &format!("_specie|{sp_code}"),
+                "taxonCode",
+                &sp_code,
             )
             .await?;
             att_of += 1;
         }
-        if let Some(agent_ref) = (!det_by.is_empty())
+        if let Some(agent_code) = (!det_by.is_empty())
             .then(|| personnel.resolve(&det_by))
             .flatten()
         {
@@ -103,9 +109,11 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
                 neo,
                 "DETERMINED_BY",
                 "Determination",
-                &det_ref,
+                "determinationId",
+                &det_id,
                 "Agent",
-                &agent_ref,
+                "agentCode",
+                &agent_code,
             )
             .await?;
             att_by += 1;
@@ -148,67 +156,62 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     validate(src, neo, n_current + n_hist).await
 }
 
-/// Upsert a single :Determination node with the standard property set.
-async fn upsert_det(
-    neo: &Sink,
-    legacy_ref: &str,
-    current: bool,
-    date: &str,
-    date_flag: &str,
-) -> Result<()> {
-    let source = if current {
-        "_specimen.DeterminedBy"
-    } else {
-        "_dethistory"
-    };
+/// Create a single :Determination node. Returns its surrogate id.
+/// Plain CREATE rather than MERGE — the subgraph is `DETACH DELETE`'d at the
+/// start of the project pass, so no in-run collisions.
+async fn create_det(neo: &Sink, current: bool, date: &str, date_flag: &str) -> Result<String> {
+    let id = Ulid::new().to_string();
     neo.run(
         cypher(
-            "MERGE (d:Determination {legacyRef:$ref})
-             ON CREATE SET d.determinationId=$id, d.createdAt=datetime()
-             SET d:Entomology,
-                 d.legacySource=$src, d.legacyKey=$ref,
-                 d.date=$date, d.dateFlag=$flag, d.current=$current,
-                 d.updatedAt=datetime(), d.updatedBy='etl:determinations'",
+            "CREATE (d:Determination:Entomology {
+                determinationId:$id, createdAt:datetime(),
+                date:$date, dateFlag:$flag, current:$current,
+                updatedAt:datetime(), updatedBy:'etl:determinations'
+             })",
         )
-        .param("ref", legacy_ref)
-        .param("id", Ulid::new().to_string())
-        .param("src", source)
+        .param("id", id.clone())
         .param("date", date)
         .param("flag", date_flag)
         .param("current", current),
     )
-    .await
+    .await?;
+    Ok(id)
 }
 
 /// MATCH-gated MERGE for one edge. Dangling endpoints silently skip;
 /// surfaced via the post-pass `attempted vs graph_count` delta.
+/// Caller passes the property name to match on per side (researcher code or
+/// surrogate id, depending on the label).
+#[allow(clippy::too_many_arguments)]
 async fn link(
     neo: &Sink,
     rel: &'static str,
     from_label: &'static str,
-    from_ref: &str,
+    from_prop: &'static str,
+    from_value: &str,
     to_label: &'static str,
-    to_ref: &str,
+    to_prop: &'static str,
+    to_value: &str,
 ) -> Result<()> {
     neo.run(
         cypher(&format!(
-            "MATCH (a:{from_label} {{legacyRef:$a}})
-             MATCH (b:{to_label} {{legacyRef:$b}})
+            "MATCH (a:{from_label} {{{from_prop}:$a}})
+             MATCH (b:{to_label} {{{to_prop}:$b}})
              MERGE (a)-[:{rel}]->(b)"
         ))
-        .param("a", from_ref)
-        .param("b", to_ref),
+        .param("a", from_value)
+        .param("b", to_value),
     )
     .await
 }
 
 async fn ensure_constraints(neo: &Sink) -> Result<()> {
-    for stmt in [
-        "CREATE CONSTRAINT det_ent_ref IF NOT EXISTS FOR (d:Determination) REQUIRE d.legacyRef IS UNIQUE",
+    // Determination is a non-top entity (no researcher code); only the
+    // surrogate id has a uniqueness constraint.
+    neo.run(cypher(
         "CREATE CONSTRAINT det_id IF NOT EXISTS FOR (d:Determination) REQUIRE d.determinationId IS UNIQUE",
-    ] {
-        neo.run(cypher(stmt)).await?;
-    }
+    ))
+    .await?;
     Ok(())
 }
 

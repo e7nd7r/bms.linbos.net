@@ -36,10 +36,11 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     ))
     .await?;
 
-    // id → legacyRef map for resolving _group_personnel (which keys by
-    // `_personnel.id`, not by ShortName).
-    let mut id_to_ref: HashMap<i64, String> = HashMap::new();
-    let mut shortname_to_ref: HashMap<String, String> = HashMap::new();
+    // DES-002.001: maps go from `_personnel.id` (numeric) → personCode/groupCode
+    // (the new researcher-control code, which IS `_personnel.ShortName`).
+    // Used to resolve `_group_personnel.GroupId/PersonId` to the right node.
+    let mut id_to_code: HashMap<i64, String> = HashMap::new();
+    let mut shortname_to_code: HashMap<String, String> = HashMap::new();
 
     // --- _personnel → :Person | :Group, plus :Organization + AFFILIATED_WITH.
     let mut n_persons = 0i64;
@@ -54,11 +55,12 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         let id = cell_i64(&row, "id");
         let is_group = cell_i64(&row, "_Group").unwrap_or(0) != 0;
 
-        let legacy_ref = format!("_personnel|{short}");
+        // ShortName IS the new personCode / groupCode (DES-002.001 rename).
+        let code = short.clone();
         if let Some(i) = id {
-            id_to_ref.insert(i, legacy_ref.clone());
+            id_to_code.insert(i, code.clone());
         }
-        shortname_to_ref.insert(short.clone(), legacy_ref.clone());
+        shortname_to_code.insert(short.clone(), code.clone());
 
         let first = cell(&row, "FirstName").unwrap_or_default();
         let last = cell(&row, "LastName").unwrap_or_default();
@@ -71,15 +73,12 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         );
 
         if is_group {
-            upsert_group(neo, &legacy_ref, &full, &short, id, &extra).await?;
+            upsert_group(neo, &code, &full, &extra).await?;
             n_groups += 1;
         } else {
             upsert_person(
                 neo,
-                &legacy_ref,
-                "_personnel",
-                &short,
-                id,
+                &code,
                 &full,
                 &first,
                 &last,
@@ -97,26 +96,33 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         // :Organization is deduped from EVERY personnel row's Institution
         // (orgs exist independent of who's affiliated). AFFILIATED_WITH is
         // person→org only, per DES-002.
+        // `:Organization` has no legacy ShortName field, so DES-002.001's
+        // `organizationCode` is synthesised from the institution name via
+        // slugify — same normalization as the pre-existing dedup key.
         if let Some(inst) = cell(&row, "Institution") {
-            let org_ref = format!("org|{}", inst.trim().to_lowercase());
-            upsert_org(
-                neo,
-                &org_ref,
-                &inst,
-                &cell(&row, "Country").unwrap_or_default(),
-            )
-            .await?;
-            if !is_group {
-                neo.run(
-                    cypher(
-                        "MATCH (p:Person {legacyRef:$pref})
-                         MATCH (o:Organization {legacyRef:$oref})
-                         MERGE (p)-[:AFFILIATED_WITH]->(o)",
-                    )
-                    .param("pref", legacy_ref.clone())
-                    .param("oref", org_ref),
+            let org_code = slugify(&inst);
+            if org_code.is_empty() {
+                tracing::warn!(institution = inst, "empty slug — skipping org upsert");
+            } else {
+                upsert_org(
+                    neo,
+                    &org_code,
+                    &inst,
+                    &cell(&row, "Country").unwrap_or_default(),
                 )
                 .await?;
+                if !is_group {
+                    neo.run(
+                        cypher(
+                            "MATCH (p:Person {personCode:$pcode})
+                             MATCH (o:Organization {organizationCode:$ocode})
+                             MERGE (p)-[:AFFILIATED_WITH]->(o)",
+                        )
+                        .param("pcode", code.clone())
+                        .param("ocode", org_code),
+                    )
+                    .await?;
+                }
             }
         }
     }
@@ -128,30 +134,17 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     );
 
     // --- _Authors (photographers) → :Person (folded in; DM-Q4 dedup deferred).
+    // _Authors has no ShortName equivalent — personCode is synthesised as
+    // "author-<legacyId>". Collision with a `_personnel.ShortName = "author-N"`
+    // is theoretical but vanishingly unlikely in practice.
     let mut n_authors = 0i64;
     for row in src.rows("SELECT id, name FROM `_Authors`").await? {
         let Some(id) = cell_i64(&row, "id") else {
             continue;
         };
         let name = cell(&row, "name").unwrap_or_default();
-        let legacy_ref = format!("_Authors|{id}");
-        upsert_person(
-            neo,
-            &legacy_ref,
-            "_Authors",
-            &id.to_string(),
-            Some(id),
-            &name,
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-        )
-        .await?;
+        let person_code = format!("author-{id}");
+        upsert_person(neo, &person_code, &name, "", "", "", "", "", "", "", "").await?;
         n_authors += 1;
     }
     tracing::info!(authors = n_authors, "projected _Authors → :Person");
@@ -166,13 +159,13 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         let mnum = cell_i64(&row, "MemberNumber").unwrap_or(0);
         let gid = cell_i64(&row, "GroupId");
         let pid = cell_i64(&row, "PersonId");
-        let group_ref = resolve(gid, &row, "GroupId", &id_to_ref, &shortname_to_ref);
-        let person_ref = resolve(pid, &row, "PersonId", &id_to_ref, &shortname_to_ref);
-        match (group_ref, person_ref) {
+        let group_code = resolve(gid, &row, "GroupId", &id_to_code, &shortname_to_code);
+        let person_code = resolve(pid, &row, "PersonId", &id_to_code, &shortname_to_code);
+        match (group_code, person_code) {
             (Some(g), Some(p)) => {
                 neo.run(
                     cypher(
-                        "MATCH (g:Group {legacyRef:$g}) MATCH (p:Person {legacyRef:$p})
+                        "MATCH (g:Group {groupCode:$g}) MATCH (p:Person {personCode:$p})
                          MERGE (g)-[r:HAS_MEMBER]->(p) SET r.memberNumber=$m",
                     )
                     .param("g", g)
@@ -249,10 +242,7 @@ fn legacy_extra(row: &Row, keep: &[&str]) -> String {
 #[allow(clippy::too_many_arguments)]
 async fn upsert_person(
     neo: &Sink,
-    legacy_ref: &str,
-    legacy_source: &str,
-    legacy_key: &str,
-    legacy_id: Option<i64>,
+    person_code: &str,
     full: &str,
     first: &str,
     last: &str,
@@ -263,20 +253,19 @@ async fn upsert_person(
     phone: &str,
     extra: &str,
 ) -> Result<()> {
+    // `agentCode` is denormalised to enable label-agnostic `:Agent` MATCHes
+    // from cross-cutting edges (was previously served by `legacyRef`).
     let q = cypher(
-        "MERGE (p:Person {legacyRef:$ref})
+        "MERGE (p:Person {personCode:$code})
          ON CREATE SET p.personId=$id, p.createdAt=datetime()
-         SET p:Agent, p.legacySource=$ls, p.legacyKey=$lk, p.legacyId=$lid,
+         SET p:Agent, p.agentCode=$code,
              p.fullName=$full, p.firstName=$first, p.lastName=$last,
              p.title=$title, p.email=$email, p.address=$addr,
              p.country=$country, p.phone=$phone, p.legacyExtra=$extra,
              p.updatedAt=datetime(), p.updatedBy='etl:people'",
     )
-    .param("ref", legacy_ref)
+    .param("code", person_code)
     .param("id", Ulid::new().to_string())
-    .param("ls", legacy_source)
-    .param("lk", legacy_key)
-    .param("lid", legacy_id.unwrap_or(-1))
     .param("full", full)
     .param("first", first)
     .param("last", last)
@@ -289,52 +278,67 @@ async fn upsert_person(
     neo.run(q).await
 }
 
-async fn upsert_group(
-    neo: &Sink,
-    legacy_ref: &str,
-    name: &str,
-    short: &str,
-    legacy_id: Option<i64>,
-    extra: &str,
-) -> Result<()> {
+async fn upsert_group(neo: &Sink, group_code: &str, name: &str, extra: &str) -> Result<()> {
     let q = cypher(
-        "MERGE (g:Group {legacyRef:$ref})
+        "MERGE (g:Group {groupCode:$code})
          ON CREATE SET g.groupId=$id, g.createdAt=datetime()
-         SET g:Agent, g.legacySource='_personnel', g.legacyKey=$lk, g.legacyId=$lid,
-             g.name=$name, g.legacyShortName=$short, g.legacyExtra=$extra,
+         SET g:Agent, g.agentCode=$code,
+             g.name=$name, g.legacyExtra=$extra,
              g.updatedAt=datetime(), g.updatedBy='etl:people'",
     )
-    .param("ref", legacy_ref)
+    .param("code", group_code)
     .param("id", Ulid::new().to_string())
-    .param("lk", short)
-    .param("lid", legacy_id.unwrap_or(-1))
     .param("name", name)
-    .param("short", short)
     .param("extra", extra);
     neo.run(q).await
 }
 
-async fn upsert_org(neo: &Sink, legacy_ref: &str, name: &str, country: &str) -> Result<()> {
+async fn upsert_org(neo: &Sink, org_code: &str, name: &str, country: &str) -> Result<()> {
     let q = cypher(
-        "MERGE (o:Organization {legacyRef:$ref})
+        "MERGE (o:Organization {organizationCode:$code})
          ON CREATE SET o.orgId=$id, o.createdAt=datetime()
          SET o.name=$name, o.country=$country,
              o.updatedAt=datetime(), o.updatedBy='etl:people'",
     )
-    .param("ref", legacy_ref)
+    .param("code", org_code)
     .param("id", Ulid::new().to_string())
     .param("name", name.trim())
     .param("country", country);
     neo.run(q).await
 }
 
+/// Lowercase, ASCII-folded slug. Used to derive `organizationCode` from a
+/// free-form institution name. Preserves the same dedup behaviour as the
+/// pre-DES-002.001 `org|<lowercase>` MERGE key.
+fn slugify(s: &str) -> String {
+    let lower = s.trim().to_lowercase();
+    let mut out = String::with_capacity(lower.len());
+    let mut prev_dash = false;
+    for c in lower.chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
 async fn ensure_constraints(neo: &Sink) -> Result<()> {
+    // DES-002.001: business-key uniqueness now anchored on researcher-control
+    // codes. Surrogate-id constraints stay.
     for stmt in [
-        "CREATE CONSTRAINT person_ref IF NOT EXISTS FOR (p:Person) REQUIRE p.legacyRef IS UNIQUE",
+        "CREATE CONSTRAINT person_code IF NOT EXISTS FOR (p:Person) REQUIRE p.personCode IS UNIQUE",
         "CREATE CONSTRAINT person_id IF NOT EXISTS FOR (p:Person) REQUIRE p.personId IS UNIQUE",
-        "CREATE CONSTRAINT group_ref IF NOT EXISTS FOR (g:Group) REQUIRE g.legacyRef IS UNIQUE",
+        "CREATE CONSTRAINT group_code IF NOT EXISTS FOR (g:Group) REQUIRE g.groupCode IS UNIQUE",
         "CREATE CONSTRAINT group_id IF NOT EXISTS FOR (g:Group) REQUIRE g.groupId IS UNIQUE",
-        "CREATE CONSTRAINT org_ref IF NOT EXISTS FOR (o:Organization) REQUIRE o.legacyRef IS UNIQUE",
+        "CREATE CONSTRAINT agent_code IF NOT EXISTS FOR (a:Agent) REQUIRE a.agentCode IS UNIQUE",
+        "CREATE CONSTRAINT org_code IF NOT EXISTS FOR (o:Organization) REQUIRE o.organizationCode IS UNIQUE",
         "CREATE CONSTRAINT org_id IF NOT EXISTS FOR (o:Organization) REQUIRE o.orgId IS UNIQUE",
     ] {
         neo.run(cypher(stmt)).await?;
