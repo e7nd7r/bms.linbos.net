@@ -41,12 +41,14 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     let mut attempted_prep = 0i64;
     let mut attempted_dep = 0i64;
     for row in src.rows("SELECT * FROM `_specimen`").await? {
-        let Some(code) = cell(&row, "SpecimenCode") else {
+        // DES-002.001: `_specimen.SpecimenCode` (the museum catalogue number,
+        // e.g. BTCINS0010620) becomes the researcher-control `specimenCode` and
+        // the MERGE key. Legacy provenance fields dropped.
+        let Some(specimen_code) = cell(&row, "SpecimenCode") else {
             skipped += 1;
             tracing::warn!("skipping _specimen row with missing SpecimenCode");
             continue;
         };
-        let legacy_ref = format!("_specimen|{code}");
         let extra = legacy_extra(
             &row,
             &[
@@ -61,19 +63,17 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
 
         neo.run(
             cypher(
-                "MERGE (s:Specimen {legacyRef:$ref})
+                "MERGE (s:Specimen {specimenCode:$code})
                  ON CREATE SET s.specimenId=$sid, s.createdAt=datetime()
                  SET s:Entomology,
-                     s.legacySource='_specimen', s.legacyKey=$lk,
                      s.abundance=$abund, s.medium=$medium, s.storage=$storage,
                      s.typeStatus=$type, s.stageSex=$stage,
                      s.datePrepared=$dprep, s.datePrepFlag=$fprep,
                      s.legacyExtra=$extra,
                      s.updatedAt=datetime(), s.updatedBy='etl:specimens'",
             )
-            .param("ref", legacy_ref.clone())
+            .param("code", specimen_code.clone())
             .param("sid", Ulid::new().to_string())
-            .param("lk", code.clone())
             .param("abund", cell(&row, "Abundance").unwrap_or_default())
             .param("medium", cell(&row, "Medium").unwrap_or_default())
             .param("storage", cell(&row, "Storage").unwrap_or_default())
@@ -86,92 +86,96 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         .await?;
         n += 1;
 
-        // FROM_COLLECTION
+        // FROM_COLLECTION — by collectionCode (the researcher-control code on
+        // :CollectionEvent, same string as _specimen.CollectionCode).
         if let Some(cc) = cell(&row, "CollectionCode") {
             neo.run(
                 cypher(
-                    "MATCH (s:Specimen {legacyRef:$s})
-                     MATCH (c:CollectionEvent {legacyRef:$c})
+                    "MATCH (s:Specimen {specimenCode:$s})
+                     MATCH (c:CollectionEvent {collectionCode:$c})
                      MERGE (s)-[:FROM_COLLECTION]->(c)",
                 )
-                .param("s", legacy_ref.clone())
-                .param("c", format!("_collection|{cc}")),
+                .param("s", specimen_code.clone())
+                .param("c", cc),
             )
             .await?;
             attempted_from += 1;
         }
 
-        // PREPARED_BY (Person|Group from People)
+        // PREPARED_BY (Person|Group from People) — agent matched by agentCode
+        // (which is personCode or groupCode; uniform on the :Agent umbrella).
         if let Some(raw) = cell(&row, "PreparedBy") {
-            if let Some(agent_ref) = personnel.resolve(&raw) {
+            if let Some(agent_code) = personnel.resolve(&raw) {
                 neo.run(
                     cypher(
-                        "MATCH (s:Specimen {legacyRef:$s})
-                         MATCH (a:Agent {legacyRef:$a})
+                        "MATCH (s:Specimen {specimenCode:$s})
+                         MATCH (a:Agent {agentCode:$a})
                          MERGE (s)-[:PREPARED_BY]->(a)",
                     )
-                    .param("s", legacy_ref.clone())
-                    .param("a", agent_ref),
+                    .param("s", specimen_code.clone())
+                    .param("a", agent_code),
                 )
                 .await?;
                 attempted_prep += 1;
             }
         }
 
-        // DEPOSITED_AT (Organization) — dedupes via normalized name with People.
+        // DEPOSITED_AT (Organization) — dedupes via slugify with People.
+        // Same slug → same `:Organization` (preserves Phase-B dedup behaviour).
         if let Some(inst) = cell(&row, "Deposited") {
-            let org_ref = format!("org|{}", inst.trim().to_lowercase());
-            // Upsert org in case this is a new one not seen via _personnel.Institution.
-            neo.run(
-                cypher(
-                    "MERGE (o:Organization {legacyRef:$ref})
-                     ON CREATE SET o.orgId=$id, o.createdAt=datetime(),
-                                   o.legacySource='_specimen.Deposited', o.legacyKey=$ref
-                     SET o.name=coalesce(o.name,$name),
-                         o.updatedAt=datetime(), o.updatedBy='etl:specimens'",
+            let org_code = slugify(&inst);
+            if !org_code.is_empty() {
+                // Upsert org in case this is a new one not seen via _personnel.Institution.
+                neo.run(
+                    cypher(
+                        "MERGE (o:Organization {organizationCode:$code})
+                         ON CREATE SET o.orgId=$id, o.createdAt=datetime()
+                         SET o.name=coalesce(o.name,$name),
+                             o.updatedAt=datetime(), o.updatedBy='etl:specimens'",
+                    )
+                    .param("code", org_code.clone())
+                    .param("id", Ulid::new().to_string())
+                    .param("name", inst.trim()),
                 )
-                .param("ref", org_ref.clone())
-                .param("id", Ulid::new().to_string())
-                .param("name", inst.trim()),
-            )
-            .await?;
-            neo.run(
-                cypher(
-                    "MATCH (s:Specimen {legacyRef:$s})
-                     MATCH (o:Organization {legacyRef:$o})
-                     MERGE (s)-[:DEPOSITED_AT]->(o)",
+                .await?;
+                neo.run(
+                    cypher(
+                        "MATCH (s:Specimen {specimenCode:$s})
+                         MATCH (o:Organization {organizationCode:$o})
+                         MERGE (s)-[:DEPOSITED_AT]->(o)",
+                    )
+                    .param("s", specimen_code.clone())
+                    .param("o", org_code),
                 )
-                .param("s", legacy_ref.clone())
-                .param("o", org_ref),
-            )
-            .await?;
-            attempted_dep += 1;
+                .await?;
+                attempted_dep += 1;
+            }
         }
     }
     tracing::info!(n_specimens = n, skipped, "projected _specimen");
 
     // --- _specimennotes → :Note:Entomology + HAS_NOTE.
+    // Notes are non-top entities (no researcher-control code per DES-002.001).
+    // Idempotency comes from DETACH DELETE above, so CREATE rather than MERGE.
+    // Cross-MATCH is by Specimen's specimenCode + the freshly-minted noteId.
     let mut n_notes = 0i64;
     for row in src.rows("SELECT * FROM `_specimennotes`").await? {
-        let Some(id) = cell_i64(&row, "id") else {
+        let Some(_id) = cell_i64(&row, "id") else {
             continue;
         };
         let Some(sc) = cell(&row, "SpecimenCode") else {
             continue;
         };
-        let note_ref = format!("_specimennotes|{id}");
+        let note_id = Ulid::new().to_string();
         neo.run(
             cypher(
-                "MERGE (n:Note {legacyRef:$ref})
-                 ON CREATE SET n.noteId=$nid, n.createdAt=datetime()
-                 SET n:Entomology,
-                     n.legacySource='_specimennotes', n.legacyKey=$lk,
-                     n.text=$text, n.date=$date, n.by=$by,
-                     n.updatedAt=datetime(), n.updatedBy='etl:specimens'",
+                "CREATE (n:Note:Entomology {
+                    noteId:$nid, createdAt:datetime(),
+                    text:$text, date:$date, by:$by,
+                    updatedAt:datetime(), updatedBy:'etl:specimens'
+                 })",
             )
-            .param("ref", note_ref.clone())
-            .param("nid", Ulid::new().to_string())
-            .param("lk", id.to_string())
+            .param("nid", note_id.clone())
             .param("text", cell(&row, "NoteText").unwrap_or_default())
             .param("date", cell(&row, "NoteDate").unwrap_or_default())
             .param("by", cell(&row, "NoteBy").unwrap_or_default()),
@@ -179,17 +183,20 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         .await?;
         neo.run(
             cypher(
-                "MATCH (s:Specimen {legacyRef:$s}) MATCH (n:Note {legacyRef:$n})
+                "MATCH (s:Specimen {specimenCode:$s}) MATCH (n:Note {noteId:$n})
                  MERGE (s)-[:HAS_NOTE]->(n)",
             )
-            .param("s", format!("_specimen|{sc}"))
-            .param("n", note_ref),
+            .param("s", sc)
+            .param("n", note_id),
         )
         .await?;
         n_notes += 1;
     }
 
     // --- T=1 specimen citations (deferred from References slice).
+    // :Reference still uses `legacyRef` in F0-01 — F0-03 will migrate references
+    // to `referenceCode`. Until then we match on `legacyRef` for the right-hand
+    // side and `specimenCode` for the left.
     let mut spec_cit = 0i64;
     for row in src
         .rows("SELECT ReferenceNo, RecordCode FROM `_referencelinks` WHERE TableNumber=1")
@@ -203,10 +210,10 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         };
         neo.run(
             cypher(
-                "MATCH (s:Specimen {legacyRef:$s}) MATCH (r:Reference {legacyRef:$r})
+                "MATCH (s:Specimen {specimenCode:$s}) MATCH (r:Reference {legacyRef:$r})
                  MERGE (s)-[:CITED_IN]->(r)",
             )
-            .param("s", format!("_specimen|{sp}"))
+            .param("s", sp)
             .param("r", format!("_reference|{rno}")),
         )
         .await?;
@@ -269,14 +276,39 @@ fn legacy_extra(row: &Row, keep: &[&str]) -> String {
 }
 
 async fn ensure_constraints(neo: &Sink) -> Result<()> {
+    // DES-002.001: business-key uniqueness moves to researcher codes.
+    // Notes have no researcher code (non-top entity); only the surrogate id
+    // is constrained.
     for stmt in [
-        "CREATE CONSTRAINT specimen_ent_ref IF NOT EXISTS FOR (s:Specimen) REQUIRE s.legacyRef IS UNIQUE",
+        "CREATE CONSTRAINT specimen_code IF NOT EXISTS FOR (s:Specimen) REQUIRE s.specimenCode IS UNIQUE",
         "CREATE CONSTRAINT specimen_id IF NOT EXISTS FOR (s:Specimen) REQUIRE s.specimenId IS UNIQUE",
-        "CREATE CONSTRAINT note_ent_ref IF NOT EXISTS FOR (n:Note) REQUIRE n.legacyRef IS UNIQUE",
+        "CREATE CONSTRAINT note_id IF NOT EXISTS FOR (n:Note) REQUIRE n.noteId IS UNIQUE",
     ] {
         neo.run(cypher(stmt)).await?;
     }
     Ok(())
+}
+
+/// Lowercase, ASCII-folded slug used to dedup `:Organization` from
+/// `_specimen.Deposited` — same algorithm as `people.rs::slugify` so the
+/// `organizationCode` matches across the two ingest paths.
+fn slugify(s: &str) -> String {
+    let lower = s.trim().to_lowercase();
+    let mut out = String::with_capacity(lower.len());
+    let mut prev_dash = false;
+    for c in lower.chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
 }
 
 async fn validate(src: &Source, neo: &Sink) -> Result<()> {

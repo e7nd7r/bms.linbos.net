@@ -198,8 +198,13 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         let rows = src.rows(&format!("SELECT * FROM `{}`", r.table)).await?;
         let total = rows.len();
         for row in &rows {
+            // DES-002.001: the researcher-control `taxonCode` (renamed from
+            // legacy `recordCode`) is the new MERGE key.
+            // For species/subspecies rows: taxonCode = pk (i.e. _specie.RecordCode).
+            // For derived ranks (genus, subfamily, family, ...): taxonCode is
+            // the column value at that rank (handled in the inner loop below).
             let Some(pk) = cell(row, r.pk) else { continue };
-            let main_ref = format!("{}|{}", r.table, pk);
+            let taxon_code = pk.clone();
 
             let is_species = r.rank == "species";
             let valid = if is_species {
@@ -231,12 +236,10 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
 
             upsert(
                 neo,
-                &main_ref,
+                &taxon_code,
                 r.label,
                 r.rank,
                 r.ordinal,
-                r.table,
-                &pk,
                 &canonical,
                 &scientific,
                 &authorship,
@@ -253,25 +256,27 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
             }
 
             // Build the local chain: FK-parent → present optionals → this node.
-            let mut prev: Option<String> = r
-                .parent
-                .and_then(|(pt, pfk)| cell(row, pfk).map(|pv| format!("{pt}|{pv}")));
+            // `prev` carries the parent's taxonCode.
+            //
+            // For species/subspecies the code is the legacy RecordCode (clean).
+            // For derived ranks (genus, subfamily, family, ...) we encode the
+            // full path — `<rank>|<parent-code>|<value>` — so two derived
+            // taxa with the same name at different ranks (the legacy data has
+            // tribe "Acanthocinini" vs subfamily "Acanthocinini", etc.) stay
+            // distinct, and a subgenus declared under two different genera
+            // produces two distinct subgenus nodes (matches pre-F0-01 Phase-B
+            // behaviour). Curators don't see these codes; they're plumbing.
+            let mut prev: Option<String> = r.parent.and_then(|(_pt, pfk)| cell(row, pfk));
             for o in r.opts {
                 let Some(v) = cell(row, o.col) else { continue };
-                let key = format!(
-                    "derived:{}|{}|{}",
-                    o.rank,
-                    prev.as_deref().unwrap_or("ROOT"),
-                    v
-                );
+                let derived_code =
+                    format!("{}|{}|{}", o.rank, prev.as_deref().unwrap_or("ROOT"), v);
                 upsert(
                     neo,
-                    &key,
+                    &derived_code,
                     o.label,
                     o.rank,
                     o.ordinal,
-                    &format!("derived:{}", o.rank),
-                    &v,
                     &v,
                     &v,
                     "",
@@ -282,12 +287,12 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
                 )
                 .await?;
                 if let Some(p) = &prev {
-                    has_parent(neo, &key, p).await?;
+                    has_parent(neo, &derived_code, p).await?;
                 }
-                prev = Some(key);
+                prev = Some(derived_code);
             }
             if let Some(p) = &prev {
-                has_parent(neo, &main_ref, p).await?;
+                has_parent(neo, &taxon_code, p).await?;
             }
         }
         tracing::info!(table = r.table, rank = r.rank, rows = total, "projected");
@@ -335,11 +340,11 @@ async fn project_synonyms(
             .unwrap_or(&false);
         neo.run(
             cypher(
-                "MATCH (s:Taxon {legacyRef:$s}) MATCH (a:Taxon {legacyRef:$a})
+                "MATCH (s:Taxon {taxonCode:$s}) MATCH (a:Taxon {taxonCode:$a})
                  MERGE (s)-[r:SYNONYM_OF]->(a) SET r.oldName=$old",
             )
-            .param("s", format!("_specie|{code}"))
-            .param("a", format!("_specie|{cur}"))
+            .param("s", code.clone())
+            .param("a", cur.clone())
             .param("old", flag),
         )
         .await?;
@@ -357,12 +362,10 @@ async fn project_synonyms(
 #[allow(clippy::too_many_arguments)]
 async fn upsert(
     neo: &Sink,
-    legacy_ref: &str,
+    taxon_code: &str,
     label: &str,
     rank: &str,
     ordinal: i64,
-    legacy_source: &str,
-    legacy_key: &str,
     canonical: &str,
     scientific: &str,
     authorship: &str,
@@ -373,19 +376,17 @@ async fn upsert(
 ) -> Result<()> {
     // Label is from the controlled `SPINE` table, never user input.
     let q = cypher(&format!(
-        "MERGE (t:Taxon {{legacyRef:$ref}})
+        "MERGE (t:Taxon {{taxonCode:$code}})
          ON CREATE SET t.taxonId=$tid, t.createdAt=datetime()
-         SET t:`{label}`, t.legacySource=$ls, t.legacyKey=$lk,
+         SET t:`{label}`,
              t.rank=$rank, t.rankOrdinal=$ord,
              t.canonicalName=$canon, t.scientificName=$sci,
              t.status=$status, t.nameAuthorship=$auth,
              t.commonName=$common, t.published=$pub, t.legacyExtra=$extra,
              t.updatedAt=datetime(), t.updatedBy='etl:taxonomy'"
     ))
-    .param("ref", legacy_ref)
+    .param("code", taxon_code)
     .param("tid", Ulid::new().to_string())
-    .param("ls", legacy_source)
-    .param("lk", legacy_key)
     .param("rank", rank)
     .param("ord", ordinal)
     .param("canon", canonical)
@@ -398,14 +399,14 @@ async fn upsert(
     neo.run(q).await
 }
 
-async fn has_parent(neo: &Sink, child_ref: &str, parent_ref: &str) -> Result<()> {
+async fn has_parent(neo: &Sink, child_code: &str, parent_code: &str) -> Result<()> {
     neo.run(
         cypher(
-            "MATCH (c:Taxon {legacyRef:$c}) MATCH (p:Taxon {legacyRef:$p})
+            "MATCH (c:Taxon {taxonCode:$c}) MATCH (p:Taxon {taxonCode:$p})
              MERGE (c)-[:HAS_PARENT]->(p)",
         )
-        .param("c", child_ref)
-        .param("p", parent_ref),
+        .param("c", child_code)
+        .param("p", parent_code),
     )
     .await
 }
@@ -440,8 +441,9 @@ fn legacy_extra(row: &Row) -> String {
 }
 
 async fn ensure_constraints(neo: &Sink) -> Result<()> {
+    // DES-002.001: uniqueness moves from `legacyRef` to `taxonCode`.
     for stmt in [
-        "CREATE CONSTRAINT taxon_legacy_ref IF NOT EXISTS FOR (t:Taxon) REQUIRE t.legacyRef IS UNIQUE",
+        "CREATE CONSTRAINT taxon_code IF NOT EXISTS FOR (t:Taxon) REQUIRE t.taxonCode IS UNIQUE",
         "CREATE CONSTRAINT taxon_id IF NOT EXISTS FOR (t:Taxon) REQUIRE t.taxonId IS UNIQUE",
         "CREATE INDEX taxon_canonical IF NOT EXISTS FOR (t:Taxon) ON (t.canonicalName)",
     ] {

@@ -148,7 +148,7 @@ FINDINGS: list[Finding] = [
         metric_label="person record",
         table_query=(
             "MATCH (p:Person) WHERE p.fullName IS NULL OR p.fullName = ''\n"
-            "RETURN p.legacyRef AS legacy_reference, p.legacyKey AS legacy_key;"
+            "RETURN p.personCode AS person_code, p.email AS email;"
         ),
         table_columns=["legacy_reference", "legacy_key"],
         table_headers=["Legacy reference", "Legacy key"],
@@ -222,7 +222,7 @@ FINDINGS: list[Finding] = [
         metric_label="identifications",
         table_query=(
             "MATCH (d:Determination) WHERE NOT (d)-[:OF_TAXON]->()\n"
-            "RETURN d.legacyKey AS legacy_key LIMIT 10;"
+            "RETURN d.determinationId AS determination_id LIMIT 10;"
         ),
         table_columns=["legacy_key"],
         table_headers=["Identification reference"],
@@ -241,7 +241,7 @@ FINDINGS: list[Finding] = [
         ),
         table_query=(
             "MATCH (l:Locality:Entomology) WHERE NOT ()-[:AT_LOCALITY]->(l)\n"
-            "RETURN l.locallityCode AS code, l.country AS country, l.stateProvince AS state, l.site AS site;"
+            "RETURN l.localityCode AS code, l.country AS country, l.stateProvince AS state, l.name AS site;"
         ),
         table_columns=["code", "country", "state", "site"],
         table_headers=["Code", "Country", "State", "Site"],
@@ -266,7 +266,7 @@ FINDINGS: list[Finding] = [
             "MATCH (t:Taxon)<-[:DEPICTS]-(i:Image)\n"
             "WITH t, count(i) AS total, sum(CASE WHEN i.bytes = 0 THEN 1 ELSE 0 END) AS missing\n"
             "WHERE total > 0 AND missing = total\n"
-            "RETURN coalesce(t.scientificName, t.canonicalName, t.recordCode) AS species, total AS images_lost LIMIT 20;"
+            "RETURN coalesce(t.scientificName, t.canonicalName, t.taxonCode) AS species, total AS images_lost LIMIT 20;"
         ),
         table_columns=["species", "images_lost"],
         table_headers=["Species (all images missing)", "Images affected"],
@@ -369,7 +369,7 @@ FINDINGS: list[Finding] = [
         metric_label="affected species",
         table_query=(
             "MATCH (a:Area {code:'M'})<-[:OCCURS_IN]-(t:Taxon)\n"
-            "RETURN coalesce(t.scientificName, t.canonicalName, t.recordCode) AS species LIMIT 10;"
+            "RETURN coalesce(t.scientificName, t.canonicalName, t.taxonCode) AS species LIMIT 10;"
         ),
         table_columns=["species"],
         table_headers=["Affected species"],
@@ -437,7 +437,7 @@ FINDINGS: list[Finding] = [
         ),
         table_query=(
             "MATCH (s:Specimen:Entomology) WHERE s.typeStatus IS NOT NULL AND s.typeStatus <> ''\n"
-            "RETURN s.legacyKey AS specimen, s.typeStatus AS type_status LIMIT 10;"
+            "RETURN s.specimenCode AS specimen, s.typeStatus AS type_status LIMIT 10;"
         ),
         table_columns=["specimen", "type_status"],
         table_headers=["Specimen", "Type status"],
@@ -458,7 +458,7 @@ FINDINGS: list[Finding] = [
         table_query=(
             "MATCH (s:Specimen:Entomology)-[:HAS_NOTE]->(n:Note:Entomology)\n"
             "WHERE n.text IS NULL OR n.text = ''\n"
-            "RETURN s.legacyKey AS specimen, n.legacyKey AS note_id LIMIT 10;"
+            "RETURN s.specimenCode AS specimen, n.noteId AS note_id LIMIT 10;"
         ),
         table_columns=["specimen", "note_id"],
         table_headers=["Specimen", "Note ID"],
@@ -494,7 +494,7 @@ INVENTORIES: list[tuple[str, str, list[tuple[str, str]]]] = [
     ]),
     ("Groups", "Group", [
         ("name", "Name"),
-        ("legacyShortName", "Short name (from legacy)"),
+        ("groupCode", "Group code"),
     ]),
     ("Organisations", "Organization", [
         ("name", "Name"),

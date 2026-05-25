@@ -5,6 +5,11 @@
 //! rows hold `_personnel.id` (numeric string like `"1"`), others hold
 //! `_personnel.ShortName` (e.g. `"enrique_gonzalez"`). Same dual-lookup
 //! pattern the People slice used to wire `_group_personnel.GroupId/PersonId`.
+//!
+//! DES-002.001: returns the **agentCode** (= personCode or groupCode, which
+//! both equal the original `_personnel.ShortName`). Cross-cutting edges from
+//! callers then `MATCH (a:Agent {agentCode: $code})` regardless of whether
+//! the agent is a `:Person` or `:Group`.
 
 use super::source::{cell, cell_i64, Source};
 use anyhow::Result;
@@ -23,17 +28,18 @@ impl PersonnelLookup {
             let Some(short) = cell(&row, "ShortName") else {
                 continue;
             };
-            let reference = format!("_personnel|{short}");
+            // ShortName IS the agentCode (personCode for non-groups,
+            // groupCode for groups — same value either way).
             if let Some(id) = cell_i64(&row, "id") {
-                by_id.insert(id, reference.clone());
+                by_id.insert(id, short.clone());
             }
-            by_short.insert(short, reference);
+            by_short.insert(short.clone(), short);
         }
         Ok(Self { by_id, by_short })
     }
 
-    /// Resolve a raw FK string (id-as-string OR ShortName) to the People-slice
-    /// `:Agent` legacyRef, or `None` if dangling.
+    /// Resolve a raw FK string (id-as-string OR ShortName) to the agentCode,
+    /// or `None` if dangling.
     pub fn resolve(&self, raw: &str) -> Option<String> {
         if let Ok(id) = raw.parse::<i64>() {
             if let Some(r) = self.by_id.get(&id) {

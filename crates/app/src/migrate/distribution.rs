@@ -121,14 +121,16 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     tracing::info!(n_tokens, scheme = SCHEME, "projected :Area");
 
     // Pass 2: OCCURS_IN edges.
+    // DES-002.001: `:Species` now matched by `taxonCode` (= legacy RecordCode).
+    // `:Area` still keyed by `legacyRef` — not in F0-01 scope.
     let mut attempted = 0i64;
     for (sp, tok) in &pairs {
         neo.run(
             cypher(
-                "MATCH (s:Species {legacyRef:$s}) MATCH (a:Area {legacyRef:$a})
+                "MATCH (s:Species {taxonCode:$s}) MATCH (a:Area {legacyRef:$a})
                  MERGE (s)-[:OCCURS_IN]->(a)",
             )
-            .param("s", format!("_specie|{sp}"))
+            .param("s", sp.clone())
             .param("a", format!("area|{SCHEME}|{tok}")),
         )
         .await?;

@@ -36,20 +36,20 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     let mut by_agent_dangling_resolve = 0i64;
 
     for row in src.rows("SELECT * FROM `_collection`").await? {
-        let Some(code) = cell(&row, "CollectionCode") else {
+        // DES-002.001: `_collection.CollectionCode` is the researcher-control
+        // `collectionCode` and the new MERGE key. Legacy provenance dropped.
+        let Some(collection_code) = cell(&row, "CollectionCode") else {
             skipped += 1;
             tracing::warn!("skipping _collection row with missing CollectionCode");
             continue;
         };
-        let legacy_ref = format!("_collection|{code}");
 
         let extra = legacy_extra(&row, &["AuxiliaryFields", "HostSpcmCode", "NumberImages"]);
 
         let q = cypher(
-            "MERGE (c:CollectionEvent {legacyRef:$ref})
+            "MERGE (c:CollectionEvent {collectionCode:$code})
              ON CREATE SET c.collectionId=$cid, c.createdAt=datetime()
              SET c:Entomology,
-                 c.legacySource='_collection', c.legacyKey=$lk,
                  c.dateCollected=$d1, c.dateCollEnd=$d2,
                  c.dateCollFlag=$f1, c.dateCollEndFlag=$f2,
                  c.site=$site, c.method=$method, c.source=$source,
@@ -57,9 +57,8 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
                  c.legacyExtra=$extra,
                  c.updatedAt=datetime(), c.updatedBy='etl:collections'",
         )
-        .param("ref", legacy_ref.clone())
+        .param("code", collection_code.clone())
         .param("cid", Ulid::new().to_string())
-        .param("lk", code)
         .param("d1", cell(&row, "DateCollected").unwrap_or_default())
         .param("d2", cell(&row, "DateCollEnd").unwrap_or_default())
         .param("f1", cell(&row, "DateCollFlag").unwrap_or_default())
@@ -78,28 +77,29 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         if let Some(loc_code) = cell(&row, "LocalityCode") {
             neo.run(
                 cypher(
-                    "MATCH (c:CollectionEvent {legacyRef:$c})
-                     MATCH (l:Locality:Entomology {legacyRef:$l})
+                    "MATCH (c:CollectionEvent {collectionCode:$c})
+                     MATCH (l:Locality:Entomology {localityCode:$l})
                      MERGE (c)-[:AT_LOCALITY]->(l)",
                 )
-                .param("c", legacy_ref.clone())
-                .param("l", format!("_locallity|{loc_code}")),
+                .param("c", collection_code.clone())
+                .param("l", loc_code),
             )
             .await?;
             at_loc_attempted += 1;
         }
 
         // (:CollectionEvent)-[:COLLECTED_BY]->(:Agent)  (Person OR Group)
+        // Resolved by personnel_lookup to the agentCode (= personCode/groupCode).
         if let Some(raw) = cell(&row, "CollectedBy") {
-            if let Some(agent_ref) = personnel.resolve(&raw) {
+            if let Some(agent_code) = personnel.resolve(&raw) {
                 neo.run(
                     cypher(
-                        "MATCH (c:CollectionEvent {legacyRef:$c})
-                         MATCH (a:Agent {legacyRef:$a})
+                        "MATCH (c:CollectionEvent {collectionCode:$c})
+                         MATCH (a:Agent {agentCode:$a})
                          MERGE (c)-[:COLLECTED_BY]->(a)",
                     )
-                    .param("c", legacy_ref.clone())
-                    .param("a", agent_ref),
+                    .param("c", collection_code.clone())
+                    .param("a", agent_code),
                 )
                 .await?;
                 by_agent_attempted += 1;
@@ -149,8 +149,9 @@ fn legacy_extra(row: &Row, keep: &[&str]) -> String {
 }
 
 async fn ensure_constraints(neo: &Sink) -> Result<()> {
+    // DES-002.001: uniqueness moves from `legacyRef` to `collectionCode`.
     for stmt in [
-        "CREATE CONSTRAINT collevent_ent_ref IF NOT EXISTS FOR (c:CollectionEvent) REQUIRE c.legacyRef IS UNIQUE",
+        "CREATE CONSTRAINT collevent_code IF NOT EXISTS FOR (c:CollectionEvent) REQUIRE c.collectionCode IS UNIQUE",
         "CREATE CONSTRAINT collevent_id IF NOT EXISTS FOR (c:CollectionEvent) REQUIRE c.collectionId IS UNIQUE",
     ] {
         neo.run(cypher(stmt)).await?;

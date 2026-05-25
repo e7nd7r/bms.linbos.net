@@ -97,14 +97,15 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         let Some(sp) = cell(&row, "RecordCode") else {
             continue;
         };
-        let species_ref = format!("_specie|{sp}");
+        // DES-002.001: `:Species` matched by `taxonCode`; `:Reference` still
+        // uses `legacyRef` (will migrate to `referenceCode` in F0-03).
         let reference_ref = format!("_reference|{rno}");
         neo.run(
             cypher(
-                "MATCH (s:Species {legacyRef:$s}) MATCH (r:Reference {legacyRef:$r})
+                "MATCH (s:Species {taxonCode:$s}) MATCH (r:Reference {legacyRef:$r})
                  MERGE (s)-[:CITED_IN]->(r)",
             )
-            .param("s", species_ref)
+            .param("s", sp)
             .param("r", reference_ref),
         )
         .await?;

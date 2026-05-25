@@ -73,13 +73,14 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
             dangling_project_fk += 1;
             continue;
         };
-        let species_ref = format!("_specie|{sp}");
+        // DES-002.001: `:Species` matched by `taxonCode`; `:Project` keeps
+        // `legacyRef` (out of F0-01 scope).
         neo.run(
             cypher(
-                "MATCH (s:Species {legacyRef:$s}) MATCH (p:Project {legacyRef:$p})
+                "MATCH (s:Species {taxonCode:$s}) MATCH (p:Project {legacyRef:$p})
                  MERGE (s)-[:IN_PROJECT]->(p)",
             )
-            .param("s", species_ref)
+            .param("s", sp)
             .param("p", proj_ref),
         )
         .await?;

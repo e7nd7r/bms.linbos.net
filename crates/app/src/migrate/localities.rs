@@ -33,12 +33,14 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     let mut n = 0i64;
     let mut skipped = 0i64;
     for row in src.rows("SELECT * FROM `_locallity`").await? {
+        // DES-002.001: `localityCode` (renamed from legacy `locallityCode` /
+        // `LocalityCode`) is the researcher-control code and the new MERGE key.
+        // No `legacyKey` / `legacyRef` carried forward.
         let Some(code) = cell(&row, "LocalityCode") else {
             skipped += 1;
             tracing::warn!("skipping _locallity row with missing LocalityCode");
             continue;
         };
-        let legacy_ref = format!("_locallity|{code}");
 
         // legacyExtra bundles AuxiliaryFields + LocalityNameIndex (principle 4).
         let mut extra = serde_json::Map::new();
@@ -54,10 +56,9 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         };
 
         let q = cypher(
-            "MERGE (l:Locality {legacyRef:$ref})
+            "MERGE (l:Locality {localityCode:$code})
              ON CREATE SET l.localityId=$lid, l.createdAt=datetime()
              SET l:Entomology,
-                 l.legacySource='_locallity', l.legacyKey=$lk,
                  l.name=$name, l.country=$country, l.stateProvince=$state,
                  l.district=$district, l.latitude=$lat, l.longitude=$lon,
                  l.latLongAccuracy=$acc, l.elevation=$elev,
@@ -65,9 +66,8 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
                  l.legacyExtra=$extra,
                  l.updatedAt=datetime(), l.updatedBy='etl:localities'",
         )
-        .param("ref", legacy_ref)
+        .param("code", code)
         .param("lid", Ulid::new().to_string())
-        .param("lk", code)
         .param("name", cell(&row, "LocalityName").unwrap_or_default())
         .param("country", cell(&row, "Country").unwrap_or_default())
         .param("state", cell(&row, "StateProvince").unwrap_or_default())
@@ -97,11 +97,10 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
 }
 
 async fn ensure_constraints(neo: &Sink) -> Result<()> {
-    // Domain-scoped business-key uniqueness per principle 7 — anchored on the
-    // namespaced label pair, not the bare generic `:Locality`. Cross-domain
-    // `legacyKey` collisions become legitimate as more domains arrive.
+    // DES-002.001: uniqueness moves from `legacyRef` to the researcher-control
+    // `localityCode`. Surrogate id constraint stays.
     for stmt in [
-        "CREATE CONSTRAINT locality_ent_ref IF NOT EXISTS FOR (l:Entomology) REQUIRE l.legacyRef IS UNIQUE",
+        "CREATE CONSTRAINT locality_code IF NOT EXISTS FOR (l:Locality) REQUIRE l.localityCode IS UNIQUE",
         "CREATE CONSTRAINT locality_id IF NOT EXISTS FOR (l:Locality) REQUIRE l.localityId IS UNIQUE",
     ] {
         neo.run(cypher(stmt)).await?;
