@@ -22,6 +22,7 @@
 
 use super::sink::{cypher, Sink};
 use super::source::{cell, cell_i64, Source};
+use super::users::DATASET_OWNER_USER_ID;
 use anyhow::Result;
 use ulid::Ulid;
 
@@ -57,17 +58,19 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
 
         let q = cypher(
             "MERGE (l:Locality {localityCode:$code})
-             ON CREATE SET l.localityId=$lid, l.createdAt=datetime()
+             ON CREATE SET l.localityId=$lid, l.createdAt=datetime(),
+                           l.createdBy=$by
              SET l:Entomology,
                  l.name=$name, l.country=$country, l.stateProvince=$state,
                  l.district=$district, l.latitude=$lat, l.longitude=$lon,
                  l.latLongAccuracy=$acc, l.elevation=$elev,
                  l.altCoordinate1=$alt1, l.altCoordinate2=$alt2, l.altCoordinate3=$alt3,
                  l.legacyExtra=$extra,
-                 l.updatedAt=datetime(), l.updatedBy='etl:localities'",
+                 l.updatedAt=datetime(), l.updatedBy=$by",
         )
         .param("code", code)
         .param("lid", Ulid::new().to_string())
+        .param("by", DATASET_OWNER_USER_ID)
         .param("name", cell(&row, "LocalityName").unwrap_or_default())
         .param("country", cell(&row, "Country").unwrap_or_default())
         .param("state", cell(&row, "StateProvince").unwrap_or_default())

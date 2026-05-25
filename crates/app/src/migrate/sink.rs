@@ -39,8 +39,10 @@ impl Sink {
     }
 
     /// Execute a query returning two string columns and collect them as pairs.
-    /// Used e.g. to read a `legacyKey → surrogateId` map before a DETACH DELETE
-    /// so a re-run can preserve the surrogate id (keeps S3 keys stable).
+    /// (F0-06 dropped the cross-run preserve-by-legacyKey use case; helper
+    /// retained — `#[allow(dead_code)]` — because the same pattern is likely
+    /// to come back when F0-06b adds image-byte stable re-upload.)
+    #[allow(dead_code)]
     pub async fn string_pairs(
         &self,
         cypher_query: &str,

@@ -24,6 +24,7 @@
 
 use super::sink::{cypher, Sink};
 use super::source::{cell, cell_i64, Source};
+use super::users::DATASET_OWNER_USER_ID;
 use anyhow::Result;
 use mysql_async::Row;
 use std::collections::HashMap;
@@ -377,16 +378,18 @@ async fn upsert(
     // Label is from the controlled `SPINE` table, never user input.
     let q = cypher(&format!(
         "MERGE (t:Taxon {{taxonCode:$code}})
-         ON CREATE SET t.taxonId=$tid, t.createdAt=datetime()
+         ON CREATE SET t.taxonId=$tid, t.createdAt=datetime(),
+                       t.createdBy=$by
          SET t:`{label}`,
              t.rank=$rank, t.rankOrdinal=$ord,
              t.canonicalName=$canon, t.scientificName=$sci,
              t.status=$status, t.nameAuthorship=$auth,
              t.commonName=$common, t.published=$pub, t.legacyExtra=$extra,
-             t.updatedAt=datetime(), t.updatedBy='etl:taxonomy'"
+             t.updatedAt=datetime(), t.updatedBy=$by"
     ))
     .param("code", taxon_code)
     .param("tid", Ulid::new().to_string())
+    .param("by", DATASET_OWNER_USER_ID)
     .param("rank", rank)
     .param("ord", ordinal)
     .param("canon", canonical)

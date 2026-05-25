@@ -16,14 +16,16 @@
 //! and `DeterminedBy/DateDetermined` are **not** projected here; they become
 //! the most-recent `:Determination` event node next slice.
 
+use super::lookup::LookupRegistry;
 use super::personnel_lookup::PersonnelLookup;
 use super::sink::{cypher, Sink};
 use super::source::{cell, cell_i64, Source};
+use super::users::DATASET_OWNER_USER_ID;
 use anyhow::Result;
 use mysql_async::Row;
 use ulid::Ulid;
 
-pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
+pub async fn project(src: &Source, neo: &Sink, registry: &LookupRegistry) -> Result<()> {
     ensure_constraints(neo).await?;
     // Reset only the Specimen subgraph (Specimen + Note); CITED_IN /
     // FROM_COLLECTION / PREPARED_BY / DEPOSITED_AT / HAS_NOTE die with the
@@ -64,16 +66,18 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         neo.run(
             cypher(
                 "MERGE (s:Specimen {specimenCode:$code})
-                 ON CREATE SET s.specimenId=$sid, s.createdAt=datetime()
+                 ON CREATE SET s.specimenId=$sid, s.createdAt=datetime(),
+                               s.createdBy=$by
                  SET s:Entomology,
                      s.abundance=$abund, s.medium=$medium, s.storage=$storage,
                      s.typeStatus=$type, s.stageSex=$stage,
                      s.datePrepared=$dprep, s.datePrepFlag=$fprep,
                      s.legacyExtra=$extra,
-                     s.updatedAt=datetime(), s.updatedBy='etl:specimens'",
+                     s.updatedAt=datetime(), s.updatedBy=$by",
             )
             .param("code", specimen_code.clone())
             .param("sid", Ulid::new().to_string())
+            .param("by", DATASET_OWNER_USER_ID)
             .param("abund", cell(&row, "Abundance").unwrap_or_default())
             .param("medium", cell(&row, "Medium").unwrap_or_default())
             .param("storage", cell(&row, "Storage").unwrap_or_default())
@@ -129,12 +133,14 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
                 neo.run(
                     cypher(
                         "MERGE (o:Organization {organizationCode:$code})
-                         ON CREATE SET o.orgId=$id, o.createdAt=datetime()
+                         ON CREATE SET o.orgId=$id, o.createdAt=datetime(),
+                                       o.createdBy=$by
                          SET o.name=coalesce(o.name,$name),
-                             o.updatedAt=datetime(), o.updatedBy='etl:specimens'",
+                             o.updatedAt=datetime(), o.updatedBy=$by",
                     )
                     .param("code", org_code.clone())
                     .param("id", Ulid::new().to_string())
+                    .param("by", DATASET_OWNER_USER_ID)
                     .param("name", inst.trim()),
                 )
                 .await?;
@@ -170,12 +176,13 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         neo.run(
             cypher(
                 "CREATE (n:Note:Entomology {
-                    noteId:$nid, createdAt:datetime(),
+                    noteId:$nid, createdAt:datetime(), createdBy:$etl,
                     text:$text, date:$date, by:$by,
-                    updatedAt:datetime(), updatedBy:'etl:specimens'
+                    updatedAt:datetime(), updatedBy:$etl
                  })",
             )
             .param("nid", note_id.clone())
+            .param("etl", DATASET_OWNER_USER_ID)
             .param("text", cell(&row, "NoteText").unwrap_or_default())
             .param("date", cell(&row, "NoteDate").unwrap_or_default())
             .param("by", cell(&row, "NoteBy").unwrap_or_default()),
@@ -194,10 +201,10 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     }
 
     // --- T=1 specimen citations (deferred from References slice).
-    // :Reference still uses `legacyRef` in F0-01 — F0-03 will migrate references
-    // to `referenceCode`. Until then we match on `legacyRef` for the right-hand
-    // side and `specimenCode` for the left.
+    // F0-02: :Reference is keyed on `referenceId` (no more legacyRef).
+    // Resolve via the LookupRegistry that References populated.
     let mut spec_cit = 0i64;
+    let mut dangling_ref = 0i64;
     for row in src
         .rows("SELECT ReferenceNo, RecordCode FROM `_referencelinks` WHERE TableNumber=1")
         .await?
@@ -208,16 +215,26 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         let Some(sp) = cell(&row, "RecordCode") else {
             continue;
         };
+        let Some(ref_id) = registry.references.get(&rno).cloned() else {
+            dangling_ref += 1;
+            continue;
+        };
         neo.run(
             cypher(
-                "MATCH (s:Specimen {specimenCode:$s}) MATCH (r:Reference {legacyRef:$r})
+                "MATCH (s:Specimen {specimenCode:$s}) MATCH (r:Reference {referenceId:$r})
                  MERGE (s)-[:CITED_IN]->(r)",
             )
             .param("s", sp)
-            .param("r", format!("_reference|{rno}")),
+            .param("r", ref_id),
         )
         .await?;
         spec_cit += 1;
+    }
+    if dangling_ref > 0 {
+        tracing::warn!(
+            dangling_ref,
+            "T=1 specimen citations pointed at unknown ReferenceNo"
+        );
     }
 
     // Post-pass: actual edge counts + dangling deltas.

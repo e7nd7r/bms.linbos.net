@@ -12,19 +12,21 @@
 //! Core, generic, unprefixed (principle 7). Deterministic staging rebuild of
 //! the Projects subgraph only; Taxonomy / People untouched.
 
+use super::lookup::LookupRegistry;
 use super::sink::{cypher, Sink};
 use super::source::{cell, cell_i64, Source};
+use super::users::DATASET_OWNER_USER_ID;
 use anyhow::Result;
-use std::collections::HashMap;
 use ulid::Ulid;
 
-pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
+pub async fn project(src: &Source, neo: &Sink, registry: &mut LookupRegistry) -> Result<()> {
     ensure_constraints(neo).await?;
     // Reset only the Projects subgraph; IN_PROJECT rels die with the nodes.
     neo.run(cypher("MATCH (p:Project) DETACH DELETE p")).await?;
 
-    // _projects → :Project nodes. id → legacyRef map for the M2M join.
-    let mut id_to_ref: HashMap<i64, String> = HashMap::new();
+    // _projects → :Project nodes.
+    // F0-02: legacy provenance dropped; project_id → projectId registered
+    // for the M2M join (replaces the previous id→legacyRef map).
     let mut n_projects = 0i64;
     for row in src.rows("SELECT id, name, alias FROM `_projects`").await? {
         let Some(id) = cell_i64(&row, "id") else {
@@ -32,20 +34,18 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         };
         let name = cell(&row, "name").unwrap_or_default();
         let alias = cell(&row, "alias").unwrap_or_default();
-        let legacy_ref = format!("_projects|{id}");
-        id_to_ref.insert(id, legacy_ref.clone());
+        let project_id = Ulid::new().to_string();
+        registry.projects.insert(id, project_id.clone());
         neo.run(
             cypher(
-                "MERGE (p:Project {legacyRef:$ref})
-                 ON CREATE SET p.projectId=$pid, p.createdAt=datetime()
-                 SET p.legacySource='_projects', p.legacyKey=$lk, p.legacyId=$id,
-                     p.name=$name, p.alias=$alias,
-                     p.updatedAt=datetime(), p.updatedBy='etl:projects'",
+                "MERGE (p:Project {projectId:$pid})
+                 ON CREATE SET p.createdAt=datetime(),
+                               p.createdBy=$by
+                 SET p.name=$name, p.alias=$alias,
+                     p.updatedAt=datetime(), p.updatedBy=$by",
             )
-            .param("ref", legacy_ref)
-            .param("pid", Ulid::new().to_string())
-            .param("lk", id.to_string())
-            .param("id", id)
+            .param("pid", project_id)
+            .param("by", DATASET_OWNER_USER_ID)
             .param("name", name)
             .param("alias", alias),
         )
@@ -69,19 +69,19 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         let Some(sp) = cell(&row, "SpeciesCode") else {
             continue;
         };
-        let Some(proj_ref) = id_to_ref.get(&pid).cloned() else {
+        let Some(proj_uid) = registry.projects.get(&pid).cloned() else {
             dangling_project_fk += 1;
             continue;
         };
-        // DES-002.001: `:Species` matched by `taxonCode`; `:Project` keeps
-        // `legacyRef` (out of F0-01 scope).
+        // DES-002.001 + F0-02: both endpoints matched by their surrogate /
+        // researcher codes — no legacy refs anywhere.
         neo.run(
             cypher(
-                "MATCH (s:Species {taxonCode:$s}) MATCH (p:Project {legacyRef:$p})
+                "MATCH (s:Species {taxonCode:$s}) MATCH (p:Project {projectId:$p})
                  MERGE (s)-[:IN_PROJECT]->(p)",
             )
             .param("s", sp)
-            .param("p", proj_ref),
+            .param("p", proj_uid),
         )
         .await?;
         attempted += 1;
@@ -102,12 +102,11 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
 }
 
 async fn ensure_constraints(neo: &Sink) -> Result<()> {
-    for stmt in [
-        "CREATE CONSTRAINT project_ref IF NOT EXISTS FOR (p:Project) REQUIRE p.legacyRef IS UNIQUE",
+    // F0-02: only the surrogate-id constraint remains.
+    neo.run(cypher(
         "CREATE CONSTRAINT project_id IF NOT EXISTS FOR (p:Project) REQUIRE p.projectId IS UNIQUE",
-    ] {
-        neo.run(cypher(stmt)).await?;
-    }
+    ))
+    .await?;
     Ok(())
 }
 
