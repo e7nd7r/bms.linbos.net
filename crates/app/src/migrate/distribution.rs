@@ -101,17 +101,18 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     }
     let n_tokens = tokens.len() as i64;
     for tok in &tokens {
-        let legacy_ref = format!("area|{SCHEME}|{tok}");
+        // F0-02: `:Area` natural composite key is `(scheme, code)` — MERGE
+        // on that, drop legacy provenance fields.
         neo.run(
             cypher(
-                "MERGE (a:Area {legacyRef:$ref})
-                 ON CREATE SET a.areaId=$id, a.createdAt=datetime()
-                 SET a.scheme=$scheme, a.code=$code, a.name=$name,
-                     a.legacySource='_specie.Distribution', a.legacyKey=$code,
-                     a.updatedAt=datetime(), a.updatedBy='etl:distribution'",
+                "MERGE (a:Area {scheme:$scheme, code:$code})
+                 ON CREATE SET a.areaId=$id, a.createdAt=datetime(),
+                               a.createdBy=$by
+                 SET a.name=$name,
+                     a.updatedAt=datetime(), a.updatedBy=$by",
             )
-            .param("ref", legacy_ref)
             .param("id", Ulid::new().to_string())
+            .param("by", super::users::DATASET_OWNER_USER_ID)
             .param("scheme", SCHEME)
             .param("code", tok.clone())
             .param("name", tok.clone()),
@@ -121,17 +122,18 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     tracing::info!(n_tokens, scheme = SCHEME, "projected :Area");
 
     // Pass 2: OCCURS_IN edges.
-    // DES-002.001: `:Species` now matched by `taxonCode` (= legacy RecordCode).
-    // `:Area` still keyed by `legacyRef` — not in F0-01 scope.
+    // F0-02: both endpoints matched by stable, non-legacy keys.
     let mut attempted = 0i64;
     for (sp, tok) in &pairs {
         neo.run(
             cypher(
-                "MATCH (s:Species {taxonCode:$s}) MATCH (a:Area {legacyRef:$a})
+                "MATCH (s:Species {taxonCode:$s})
+                 MATCH (a:Area {scheme:$scheme, code:$code})
                  MERGE (s)-[:OCCURS_IN]->(a)",
             )
             .param("s", sp.clone())
-            .param("a", format!("area|{SCHEME}|{tok}")),
+            .param("scheme", SCHEME)
+            .param("code", tok.clone()),
         )
         .await?;
         attempted += 1;
@@ -151,22 +153,27 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         // state WITHIN country
         neo.run(
             cypher(
-                "MATCH (sub:Area {legacyRef:$sub})
-                 MATCH (c:Area {legacyRef:$cty})
+                "MATCH (sub:Area {scheme:$ss, code:$sc})
+                 MATCH (c:Area {scheme:$cs, code:$cc})
                  MERGE (sub)-[:WITHIN]->(c)",
             )
-            .param("sub", format!("area|{ISO_SUBDIV}|{iso_code}"))
-            .param("cty", format!("area|{ISO_COUNTRY}|MX")),
+            .param("ss", ISO_SUBDIV)
+            .param("sc", *iso_code)
+            .param("cs", ISO_COUNTRY)
+            .param("cc", "MX"),
         )
         .await?;
         // verbatim SAME_AS iso state (MATCH-gated: skips tokens not in this run)
         neo.run(
             cypher(
-                "MATCH (v:Area {legacyRef:$v}) MATCH (i:Area {legacyRef:$i})
+                "MATCH (v:Area {scheme:$vs, code:$vc})
+                 MATCH (i:Area {scheme:$is, code:$ic})
                  MERGE (v)-[:SAME_AS]->(i)",
             )
-            .param("v", format!("area|{SCHEME}|{token}"))
-            .param("i", format!("area|{ISO_SUBDIV}|{iso_code}")),
+            .param("vs", SCHEME)
+            .param("vc", *token)
+            .param("is", ISO_SUBDIV)
+            .param("ic", *iso_code),
         )
         .await?;
     }
@@ -258,7 +265,6 @@ fn bbox(geom: &serde_json::Value) -> Option<(f64, f64, f64, f64)> {
 #[allow(clippy::too_many_arguments)]
 async fn set_geometry(
     neo: &Sink,
-    legacy_ref: &str,
     scheme: &str,
     code: &str,
     name: &str,
@@ -269,7 +275,7 @@ async fn set_geometry(
     let (min_lat, max_lat, min_lon, max_lon) = bbox(geometry).unwrap_or((0.0, 0.0, 0.0, 0.0));
     let feature = serde_json::json!({
         "type": "Feature",
-        "id": legacy_ref,
+        "id": format!("{scheme}|{code}"),
         // RFC 7946 §5: bbox is [west, south, east, north].
         "bbox": [min_lon, min_lat, max_lon, max_lat],
         "properties": {
@@ -282,13 +288,14 @@ async fn set_geometry(
     });
     neo.run(
         cypher(
-            "MATCH (a:Area {legacyRef:$ref})
+            "MATCH (a:Area {scheme:$scheme, code:$code})
              SET a.geometrySource=$src, a.geometryGeojson=$geom,
                  a.centroid=point({latitude:$lat, longitude:$lon}),
                  a.bbox_min_lat=$minlat, a.bbox_max_lat=$maxlat,
                  a.bbox_min_lon=$minlon, a.bbox_max_lon=$maxlon",
         )
-        .param("ref", legacy_ref)
+        .param("scheme", scheme)
+        .param("code", code)
         .param("src", GEOMETRY_SOURCE)
         .param("geom", feature.to_string())
         .param("lat", cen_lat)
@@ -317,17 +324,7 @@ async fn attach_geometry(neo: &Sink) -> Result<()> {
             let (min_lat, max_lat, min_lon, max_lon) = bbox(geom).unwrap_or((0.0, 0.0, 0.0, 0.0));
             let cen_lat = (min_lat + max_lat) / 2.0;
             let cen_lon = (min_lon + max_lon) / 2.0;
-            set_geometry(
-                neo,
-                &format!("area|{ISO_COUNTRY}|MX"),
-                ISO_COUNTRY,
-                "MX",
-                "Mexico",
-                geom,
-                cen_lat,
-                cen_lon,
-            )
-            .await?;
+            set_geometry(neo, ISO_COUNTRY, "MX", "Mexico", geom, cen_lat, cen_lon).await?;
             attached += 1;
         }
     }
@@ -363,7 +360,6 @@ async fn attach_geometry(neo: &Sink) -> Result<()> {
                 .unwrap_or(ne_name);
             set_geometry(
                 neo,
-                &format!("area|{ISO_SUBDIV}|{iso}"),
                 ISO_SUBDIV,
                 &iso,
                 canonical_name,
@@ -394,14 +390,14 @@ async fn attach_geometry(neo: &Sink) -> Result<()> {
 
 async fn upsert_iso_area(neo: &Sink, scheme: &str, code: &str, name: &str) -> Result<()> {
     let q = cypher(
-        "MERGE (a:Area {legacyRef:$ref})
-         ON CREATE SET a.areaId=$id, a.createdAt=datetime()
-         SET a.scheme=$scheme, a.code=$code, a.name=$name,
-             a.legacySource='curated', a.legacyKey=$code,
-             a.updatedAt=datetime(), a.updatedBy='etl:distribution'",
+        "MERGE (a:Area {scheme:$scheme, code:$code})
+         ON CREATE SET a.areaId=$id, a.createdAt=datetime(),
+                       a.createdBy=$by
+         SET a.name=$name,
+             a.updatedAt=datetime(), a.updatedBy=$by",
     )
-    .param("ref", format!("area|{scheme}|{code}"))
     .param("id", Ulid::new().to_string())
+    .param("by", super::users::DATASET_OWNER_USER_ID)
     .param("scheme", scheme)
     .param("code", code)
     .param("name", name);
@@ -409,10 +405,17 @@ async fn upsert_iso_area(neo: &Sink, scheme: &str, code: &str, name: &str) -> Re
 }
 
 async fn ensure_constraints(neo: &Sink) -> Result<()> {
+    // F0-02: `:Area` keyed on the natural composite (scheme, code); no
+    // legacy provenance properties retained.
+    // (Drop pre-F0-02 conflicts: a non-unique index with the same name
+    // existed in earlier runs.)
+    let _ = neo
+        .run(cypher("DROP INDEX area_scheme_code IF EXISTS"))
+        .await;
     for stmt in [
-        "CREATE CONSTRAINT area_ref IF NOT EXISTS FOR (a:Area) REQUIRE a.legacyRef IS UNIQUE",
+        "CREATE CONSTRAINT area_scheme_code_unique IF NOT EXISTS \
+         FOR (a:Area) REQUIRE (a.scheme, a.code) IS UNIQUE",
         "CREATE CONSTRAINT area_id IF NOT EXISTS FOR (a:Area) REQUIRE a.areaId IS UNIQUE",
-        "CREATE INDEX area_scheme_code IF NOT EXISTS FOR (a:Area) ON (a.scheme, a.code)",
     ] {
         neo.run(cypher(stmt)).await?;
     }

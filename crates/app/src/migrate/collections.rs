@@ -18,6 +18,7 @@
 use super::personnel_lookup::PersonnelLookup;
 use super::sink::{cypher, Sink};
 use super::source::{cell, cell_i64, Source};
+use super::users::DATASET_OWNER_USER_ID;
 use anyhow::Result;
 use mysql_async::Row;
 use ulid::Ulid;
@@ -48,17 +49,19 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
 
         let q = cypher(
             "MERGE (c:CollectionEvent {collectionCode:$code})
-             ON CREATE SET c.collectionId=$cid, c.createdAt=datetime()
+             ON CREATE SET c.collectionId=$cid, c.createdAt=datetime(),
+                           c.createdBy=$by
              SET c:Entomology,
                  c.dateCollected=$d1, c.dateCollEnd=$d2,
                  c.dateCollFlag=$f1, c.dateCollEndFlag=$f2,
                  c.site=$site, c.method=$method, c.source=$source,
                  c.xCoordinate=$x, c.yCoordinate=$y, c.xyAccuracy=$xy,
                  c.legacyExtra=$extra,
-                 c.updatedAt=datetime(), c.updatedBy='etl:collections'",
+                 c.updatedAt=datetime(), c.updatedBy=$by",
         )
         .param("code", collection_code.clone())
         .param("cid", Ulid::new().to_string())
+        .param("by", DATASET_OWNER_USER_ID)
         .param("d1", cell(&row, "DateCollected").unwrap_or_default())
         .param("d2", cell(&row, "DateCollEnd").unwrap_or_default())
         .param("f1", cell(&row, "DateCollFlag").unwrap_or_default())

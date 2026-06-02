@@ -19,6 +19,7 @@
 use super::personnel_lookup::PersonnelLookup;
 use super::sink::{cypher, Sink};
 use super::source::{cell, cell_i64, Source};
+use super::users::DATASET_OWNER_USER_ID;
 use anyhow::Result;
 use ulid::Ulid;
 
@@ -164,12 +165,13 @@ async fn create_det(neo: &Sink, current: bool, date: &str, date_flag: &str) -> R
     neo.run(
         cypher(
             "CREATE (d:Determination:Entomology {
-                determinationId:$id, createdAt:datetime(),
+                determinationId:$id, createdAt:datetime(), createdBy:$by,
                 date:$date, dateFlag:$flag, current:$current,
-                updatedAt:datetime(), updatedBy:'etl:determinations'
+                updatedAt:datetime(), updatedBy:$by
              })",
         )
         .param("id", id.clone())
+        .param("by", DATASET_OWNER_USER_ID)
         .param("date", date)
         .param("flag", date_flag)
         .param("current", current),

@@ -23,6 +23,7 @@
 
 use super::sink::{cypher, Sink};
 use super::source::{cell, cell_i64, Source};
+use super::users::DATASET_OWNER_USER_ID;
 use anyhow::Result;
 use mysql_async::Row;
 use std::collections::HashMap;
@@ -257,15 +258,17 @@ async fn upsert_person(
     // from cross-cutting edges (was previously served by `legacyRef`).
     let q = cypher(
         "MERGE (p:Person {personCode:$code})
-         ON CREATE SET p.personId=$id, p.createdAt=datetime()
+         ON CREATE SET p.personId=$id, p.createdAt=datetime(),
+                       p.createdBy=$by
          SET p:Agent, p.agentCode=$code,
              p.fullName=$full, p.firstName=$first, p.lastName=$last,
              p.title=$title, p.email=$email, p.address=$addr,
              p.country=$country, p.phone=$phone, p.legacyExtra=$extra,
-             p.updatedAt=datetime(), p.updatedBy='etl:people'",
+             p.updatedAt=datetime(), p.updatedBy=$by",
     )
     .param("code", person_code)
     .param("id", Ulid::new().to_string())
+    .param("by", DATASET_OWNER_USER_ID)
     .param("full", full)
     .param("first", first)
     .param("last", last)
@@ -281,13 +284,15 @@ async fn upsert_person(
 async fn upsert_group(neo: &Sink, group_code: &str, name: &str, extra: &str) -> Result<()> {
     let q = cypher(
         "MERGE (g:Group {groupCode:$code})
-         ON CREATE SET g.groupId=$id, g.createdAt=datetime()
+         ON CREATE SET g.groupId=$id, g.createdAt=datetime(),
+                       g.createdBy=$by
          SET g:Agent, g.agentCode=$code,
              g.name=$name, g.legacyExtra=$extra,
-             g.updatedAt=datetime(), g.updatedBy='etl:people'",
+             g.updatedAt=datetime(), g.updatedBy=$by",
     )
     .param("code", group_code)
     .param("id", Ulid::new().to_string())
+    .param("by", DATASET_OWNER_USER_ID)
     .param("name", name)
     .param("extra", extra);
     neo.run(q).await
@@ -296,12 +301,14 @@ async fn upsert_group(neo: &Sink, group_code: &str, name: &str, extra: &str) -> 
 async fn upsert_org(neo: &Sink, org_code: &str, name: &str, country: &str) -> Result<()> {
     let q = cypher(
         "MERGE (o:Organization {organizationCode:$code})
-         ON CREATE SET o.orgId=$id, o.createdAt=datetime()
+         ON CREATE SET o.orgId=$id, o.createdAt=datetime(),
+                       o.createdBy=$by
          SET o.name=$name, o.country=$country,
-             o.updatedAt=datetime(), o.updatedBy='etl:people'",
+             o.updatedAt=datetime(), o.updatedBy=$by",
     )
     .param("code", org_code)
     .param("id", Ulid::new().to_string())
+    .param("by", DATASET_OWNER_USER_ID)
     .param("name", name.trim())
     .param("country", country);
     neo.run(q).await

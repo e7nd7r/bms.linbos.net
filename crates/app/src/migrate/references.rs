@@ -20,24 +20,30 @@
 //! Core, generic, unprefixed (principle 7). Deterministic staging rebuild of
 //! the References subgraph only.
 
+use super::lookup::LookupRegistry;
 use super::sink::{cypher, Sink};
 use super::source::{cell, cell_i64, Source};
+use super::users::DATASET_OWNER_USER_ID;
 use anyhow::Result;
 use ulid::Ulid;
 
-pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
+pub async fn project(src: &Source, neo: &Sink, registry: &mut LookupRegistry) -> Result<()> {
     ensure_constraints(neo).await?;
     // Reset only the References subgraph; CITED_IN dies with the nodes.
     neo.run(cypher("MATCH (r:Reference) DETACH DELETE r"))
         .await?;
 
     // --- _reference → :Reference.
+    // DES-002.001 (F0-02): legacy provenance dropped. References are not top
+    // entities (no researcher code in v1), so they MERGE on `referenceId` —
+    // effectively CREATE per run since the ULID is freshly minted and the
+    // subgraph is `DETACH DELETE`'d first. Cross-concern access from
+    // specimens.rs goes through `LookupRegistry::references`.
     let mut n_refs = 0i64;
     for row in src.rows("SELECT * FROM `_reference`").await? {
         let Some(rno) = cell_i64(&row, "ReferenceNo") else {
             continue;
         };
-        let legacy_ref = format!("_reference|{rno}");
         // Bundle the *Index search-helper columns into legacyExtra (verbatim).
         let mut extra = serde_json::Map::new();
         for k in ["AuthorIndex", "TitleIndex", "JournalOrEditedBookIndex"] {
@@ -51,21 +57,21 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
             serde_json::Value::Object(extra).to_string()
         };
 
+        let reference_id = Ulid::new().to_string();
         let q = cypher(
-            "MERGE (r:Reference {legacyRef:$ref})
-             ON CREATE SET r.referenceId=$rid, r.createdAt=datetime()
-             SET r.legacySource='_reference', r.legacyKey=$lk,
-                 r.referenceType=$rtype, r.title=$title,
+            "MERGE (r:Reference {referenceId:$rid})
+             ON CREATE SET r.createdAt=datetime(),
+                           r.createdBy=$by
+             SET r.referenceType=$rtype, r.title=$title,
                  r.journalOrEditedBook=$jrn, r.volume=$vol, r.pages=$pages,
                  r.year=$year, r.placePublished=$place, r.publisher=$pub,
                  r.url=$url,
                  r.authorVerbatim=$author, r.editorVerbatim=$editor,
                  r.family=$family, r.legacyExtra=$extra,
-                 r.updatedAt=datetime(), r.updatedBy='etl:references'",
+                 r.updatedAt=datetime(), r.updatedBy=$by",
         )
-        .param("ref", legacy_ref)
-        .param("rid", Ulid::new().to_string())
-        .param("lk", rno.to_string())
+        .param("rid", reference_id.clone())
+        .param("by", DATASET_OWNER_USER_ID)
         .param("rtype", cell(&row, "ReferenceType").unwrap_or_default())
         .param("title", cell(&row, "Title").unwrap_or_default())
         .param("jrn", cell(&row, "JournalOrEditedBook").unwrap_or_default())
@@ -80,6 +86,7 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         .param("family", cell(&row, "Family").unwrap_or_default())
         .param("extra", extra_json);
         neo.run(q).await?;
+        registry.references.insert(rno, reference_id);
         n_refs += 1;
     }
     tracing::info!(n_refs, "projected _reference");
@@ -87,6 +94,7 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
     // --- _referencelinks WHERE TableNumber=2 → (:Species)-[:CITED_IN]->(:Reference).
     // T=1 (specimen citations) deferred to the Specimens slice (1 legacy row).
     let mut attempted = 0i64;
+    let mut dangling_legacy_id = 0i64;
     for row in src
         .rows("SELECT ReferenceNo, RecordCode FROM `_referencelinks` WHERE TableNumber=2")
         .await?
@@ -97,19 +105,28 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
         let Some(sp) = cell(&row, "RecordCode") else {
             continue;
         };
-        // DES-002.001: `:Species` matched by `taxonCode`; `:Reference` still
-        // uses `legacyRef` (will migrate to `referenceCode` in F0-03).
-        let reference_ref = format!("_reference|{rno}");
+        // DES-002.001 + F0-02: `:Species` matched by `taxonCode`,
+        // `:Reference` by `referenceId` resolved through the registry.
+        let Some(ref_id) = registry.references.get(&rno).cloned() else {
+            dangling_legacy_id += 1;
+            continue;
+        };
         neo.run(
             cypher(
-                "MATCH (s:Species {taxonCode:$s}) MATCH (r:Reference {legacyRef:$r})
+                "MATCH (s:Species {taxonCode:$s}) MATCH (r:Reference {referenceId:$r})
                  MERGE (s)-[:CITED_IN]->(r)",
             )
             .param("s", sp)
-            .param("r", reference_ref),
+            .param("r", ref_id),
         )
         .await?;
         attempted += 1;
+    }
+    if dangling_legacy_id > 0 {
+        tracing::warn!(
+            dangling_legacy_id,
+            "_referencelinks(T=2) rows pointed at unknown ReferenceNo"
+        );
     }
     let wired = neo
         .scalar_i64("MATCH ()-[r:CITED_IN]->() RETURN count(r) AS c", "c")
@@ -126,8 +143,8 @@ pub async fn project(src: &Source, neo: &Sink) -> Result<()> {
 }
 
 async fn ensure_constraints(neo: &Sink) -> Result<()> {
+    // F0-02: only the surrogate-id constraint remains (legacyRef gone).
     for stmt in [
-        "CREATE CONSTRAINT reference_ref IF NOT EXISTS FOR (r:Reference) REQUIRE r.legacyRef IS UNIQUE",
         "CREATE CONSTRAINT reference_id IF NOT EXISTS FOR (r:Reference) REQUIRE r.referenceId IS UNIQUE",
         "CREATE INDEX reference_year IF NOT EXISTS FOR (r:Reference) ON (r.year)",
     ] {
