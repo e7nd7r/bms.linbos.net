@@ -29,5 +29,23 @@ serde_json.workspace = true
 futures.workspace = true
 sha2.workspace = true
 
+# `serve` — API front door + observability (EPIC002-F1, DES-004).
+axum.workspace = true
+async-graphql.workspace = true
+async-graphql-axum.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+chrono.workspace = true
+serde.workspace = true
+figment.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry-prometheus.workspace = true
+opentelemetry-appender-tracing.workspace = true
+opentelemetry-semantic-conventions.workspace = true
+tracing-opentelemetry.workspace = true
+prometheus.workspace = true
+
 [lints]
 workspace = true

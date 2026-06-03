@@ -1,8 +1,8 @@
 //! CLI definition for the `bms` binary.
 //!
 //! Two subcommands (DES-001): `serve` runs the axum API server (GraphQL +
-//! targeted REST); `migrate` is the **disposable** MySQL→Neo4j + media→S3 ETL.
-//! Phase A: both are no-op stubs.
+//! targeted REST; EPIC002-F1); `migrate` is the **disposable** MySQL→Neo4j +
+//! media→S3 ETL.
 
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -19,7 +19,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Run the API server (axum; async-graphql + targeted REST). Phase A: stub.
+    /// Run the API server (axum; async-graphql + targeted REST). EPIC002-F1.
     Serve,
     /// Run the disposable migration ETL (MySQL→Neo4j). Idempotent; staging.
     Migrate {

@@ -21,9 +21,32 @@ bms-entomology = { path = "crates/entomology" }
 # Third-party (pinned at the workspace root so all crates share versions).
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# API server (app `serve`, Phase C / EPIC002-F1). axum front door hosting an
+# async-graphql endpoint + targeted REST, per DES-004 §1.
+axum = "0.8"
+async-graphql = { version = "7", features = ["chrono"] }
+async-graphql-axum = "7"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "request-id", "util"] }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+figment = { version = "0.10", features = ["env", "toml"] }
+
+# Observability (DES-004 §9). OpenTelemetry is the single source of truth for
+# traces/metrics/logs; a Prometheus pull endpoint runs in parallel. Whole
+# stack pinned together at 0.32 (tracing-opentelemetry 0.33 pairs with it).
+opentelemetry = "0.32"
+opentelemetry_sdk = { version = "0.32", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.32", features = ["grpc-tonic", "trace", "metrics", "logs"] }
+opentelemetry-prometheus = "0.32"
+opentelemetry-appender-tracing = "0.32"
+opentelemetry-semantic-conventions = "0.32"
+tracing-opentelemetry = "0.33"
+prometheus = "0.14"
 
 # Disposable ETL (app migrate): MySQL source, Neo4j sink, ULIDs, .env.
 mysql_async = "0.36"
