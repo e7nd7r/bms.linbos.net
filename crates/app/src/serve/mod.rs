@@ -11,7 +11,11 @@ mod http;
 mod observability;
 mod state;
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
+use bms_core::api::auth::{Authenticator, DenyAll};
+use bms_core::repositories::user::UserRepo;
 use neo4rs::Graph;
 use tokio::net::TcpListener;
 use tokio::signal;
@@ -31,9 +35,21 @@ pub async fn run() -> Result<()> {
         .await
         .context("connecting to Neo4j (is `docker compose up neo4j` running?)")?;
 
+    // Make the API self-sufficient on a fresh DB: the :User constraints are
+    // also created by the migration, but `serve` ensures them too (DES-007).
+    UserRepo::new(&graph)
+        .ensure_constraints()
+        .await
+        .context("ensuring :User constraints")?;
+
+    // F2-01: deny-all authenticator (no identity provider yet). F2-02 replaces
+    // this with the real provider registry.
+    let authenticator: Arc<dyn Authenticator> = Arc::new(DenyAll);
+
     let state = AppState {
+        schema: graphql::build_schema(graph.clone()),
         graph,
-        schema: graphql::build_schema(),
+        authenticator,
         prometheus: telemetry.prometheus.clone(),
     };
 

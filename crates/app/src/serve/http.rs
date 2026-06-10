@@ -6,8 +6,10 @@
 //! 2. `TraceLayer` — open the per-request root span (OTel HTTP semconv-ish).
 //! 3. `extract_traceparent` — join an upstream W3C trace if `traceparent` present.
 //! 4. `PropagateRequestIdLayer` — echo `x-request-id` on the response.
-//! 5. `auth_handoff` — **F1 stub**: stash the bearer token, no verification yet
-//!    (the DES-007 provider registry lands in EPIC002-F2).
+//! 5. `authenticate` — resolve the bearer token via the [`Authenticator`] and,
+//!    on success, attach an [`AuthContext`] to the request (DES-007). F2-01's
+//!    authenticator denies all, so this never populates a context yet; GraphQL
+//!    field guards and REST `require_role` enforce per-operation from there.
 
 use async_graphql::http::GraphiQLSource;
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
@@ -17,7 +19,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::Router;
+use axum::{Extension, Router};
+use bms_core::api::auth::{check_role, AuthContext, AuthOutcome};
+use bms_core::domain::user::Role;
 use opentelemetry::propagation::Extractor;
 use prometheus::Encoder;
 use tower::ServiceBuilder;
@@ -36,7 +40,10 @@ pub fn router(state: AppState) -> Router {
         .layer(TraceLayer::new_for_http().make_span_with(make_request_span))
         .layer(axum::middleware::from_fn(extract_traceparent))
         .layer(PropagateRequestIdLayer::x_request_id())
-        .layer(axum::middleware::from_fn(auth_handoff));
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            authenticate,
+        ));
 
     Router::new()
         .route("/graphql", post(graphql_handler).get(graphiql))
@@ -49,8 +56,18 @@ pub fn router(state: AppState) -> Router {
 
 // --- GraphQL ---------------------------------------------------------------
 
-async fn graphql_handler(State(state): State<AppState>, req: GraphQLRequest) -> GraphQLResponse {
-    state.schema.execute(req.into_inner()).await.into()
+/// Forward the request-scoped [`AuthContext`] (set by [`authenticate`]) into the
+/// GraphQL execution so field guards and resolvers can read it.
+async fn graphql_handler(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
+    req: GraphQLRequest,
+) -> GraphQLResponse {
+    let mut request = req.into_inner();
+    if let Some(Extension(ctx)) = auth {
+        request = request.data(ctx);
+    }
+    state.schema.execute(request).await.into()
 }
 
 /// GraphiQL playground (dev convenience; the UI, not a query transport).
@@ -135,27 +152,73 @@ async fn extract_traceparent(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-/// **F1 stub.** Extract the bearer token (if any) into a request extension; do
-/// not verify it. The DES-007 provider registry + role guards land in F2 — until
-/// then every endpoint is open. Wired now so the handoff point exists.
-async fn auth_handoff(mut req: Request, next: Next) -> Response {
-    if let Some(token) = req
+/// Resolve the bearer token via the [`Authenticator`](bms_core::api::auth::Authenticator)
+/// and attach the resulting [`AuthContext`] to the request. Anonymous / failed
+/// auth attaches nothing — per-operation guards (GraphQL field guards, REST
+/// `require_role`) decide what that means. F2-01's deny-all authenticator never
+/// attaches a context; F2-02 swaps in real verification.
+async fn authenticate(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    let bearer = req
         .headers()
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
-        .map(str::to_owned)
+        .map(str::to_owned);
+    if let AuthOutcome::Authenticated(ctx) =
+        state.authenticator.authenticate(bearer.as_deref()).await
     {
-        req.extensions_mut().insert(BearerToken(token));
+        req.extensions_mut().insert(ctx);
     }
     next.run(req).await
 }
 
-/// Unverified bearer token stashed by [`auth_handoff`]. Consumed by the F2 auth
-/// layer (DES-007); inert in F1.
-#[derive(Clone)]
+/// REST role guard for `EDITOR`+ routes (DES-007 §Enforcement). Apply with
+/// `route_layer(axum::middleware::from_fn(require_editor))`.
+///
+/// Not mounted in F2-01 — no writable REST routes exist yet — but wired and
+/// tested so F2-02 (password routes) / F4 (media upload) can drop it in.
 #[allow(dead_code)]
-struct BearerToken(String);
+async fn require_editor(
+    auth: Option<Extension<AuthContext>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    enforce_role(Role::Editor, auth, req, next).await
+}
+
+/// REST role guard for `ADMIN` routes.
+#[allow(dead_code)]
+async fn require_admin(auth: Option<Extension<AuthContext>>, req: Request, next: Next) -> Response {
+    enforce_role(Role::Admin, auth, req, next).await
+}
+
+async fn enforce_role(
+    required: Role,
+    auth: Option<Extension<AuthContext>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    match check_role(auth.as_ref().map(|Extension(c)| c), required) {
+        Ok(()) => next.run(req).await,
+        Err((status, code)) => problem(status, code),
+    }
+}
+
+/// RFC 7807 `application/problem+json` response for a REST authorization refusal.
+fn problem(status: u16, code: &str) -> Response {
+    let body = serde_json::json!({
+        "type": "about:blank",
+        "title": code,
+        "status": status,
+        "code": code,
+    });
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN),
+        [(CONTENT_TYPE, "application/problem+json")],
+        body.to_string(),
+    )
+        .into_response()
+}
 
 /// Adapts an `http::HeaderMap` to the OTel propagation `Extractor` trait
 /// (avoids pulling in `opentelemetry-http` for one small impl).
