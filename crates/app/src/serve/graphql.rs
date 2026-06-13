@@ -1,32 +1,53 @@
 //! GraphQL schema for `bms serve` (async-graphql, code-first).
 //!
-//! **F1 scaffold: `Query.capabilities` is the only field** — no domain schema
-//! yet (DES-004 F1-01). `capabilities` is the UI's discovery contract
-//! (DES-005): it reports server/api versions and which disciplines are live.
-//! The discipline list is populated by the module registry in a later DES-005
-//! slice; here it is always empty, which is a valid "core-only" response.
+//! The root `Query`/`Mutation` are `MergedObject`s composed from the app-local
+//! `capabilities` field plus each crate's fragments (DES-004 §2). F2-01 merges
+//! `bms-core`'s `:User` management surface (`CoreQuery`/`CoreMutation`).
+//!
+//! `capabilities` is the one public field (DES-005/DES-007) — every other field
+//! is role-guarded in its owning crate. The Neo4j pool is injected as schema
+//! data; `bms-core` resolvers read it via `ctx.data::<Graph>()`.
 
-use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema, SimpleObject};
+use async_graphql::{EmptySubscription, MergedObject, Object, Schema, SchemaBuilder, SimpleObject};
+use bms_core::api::auth::Public;
+use bms_core::api::{CoreMutation, CoreQuery};
 use chrono::{DateTime, Utc};
+use neo4rs::Graph;
 
 /// API contract version reported by `capabilities` (tracks DES-004).
 const API_VERSION: &str = "1.0";
 
-/// The composed schema type. Mutations/subscriptions land in later slices.
-pub type BmsSchema = Schema<Query, EmptyMutation, EmptySubscription>;
+/// Root query: the public `capabilities` field + every crate's query fragment.
+#[derive(MergedObject, Default)]
+pub struct Query(CapabilitiesQuery, CoreQuery);
 
-/// Build the root schema. Today: capabilities only.
-pub fn build_schema() -> BmsSchema {
-    Schema::build(Query, EmptyMutation, EmptySubscription).finish()
+/// Root mutation: every crate's mutation fragment.
+#[derive(MergedObject, Default)]
+pub struct Mutation(CoreMutation);
+
+/// The composed schema type.
+pub type BmsSchema = Schema<Query, Mutation, EmptySubscription>;
+
+/// Schema builder with the root objects wired but no data yet — callers inject
+/// the Neo4j pool (and, later, loaders) before `.finish()`.
+pub fn schema_builder() -> SchemaBuilder<Query, Mutation, EmptySubscription> {
+    Schema::build(Query::default(), Mutation::default(), EmptySubscription)
 }
 
-/// Root query. F1: `capabilities` only.
-pub struct Query;
+/// Build the root schema with the Neo4j pool injected as resolver data.
+pub fn build_schema(graph: Graph) -> BmsSchema {
+    schema_builder().data(graph).finish()
+}
+
+/// App-local query fragment holding the public `capabilities` field.
+#[derive(Default)]
+pub struct CapabilitiesQuery;
 
 #[Object]
-impl Query {
+impl CapabilitiesQuery {
     /// Server + discipline capabilities for the current deployment (DES-005).
-    /// Public and unauthenticated — the UI calls it once at boot.
+    /// The one public, unauthenticated field — the UI calls it once at boot.
+    #[graphql(guard = "Public")]
     async fn capabilities(&self) -> ServerCapabilities {
         ServerCapabilities {
             server_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -102,10 +123,23 @@ pub struct FeatureFlag {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_graphql::Request;
+    use bms_core::api::auth::AuthContext;
+    use bms_core::domain::user::Role;
 
+    fn auth(role: Role) -> AuthContext {
+        AuthContext {
+            user_id: "01HMQ4F00000000000FANOGUE00".into(),
+            provider_id: "local".into(),
+            subject: "tester".into(),
+            role,
+        }
+    }
+
+    /// No Graph needed: `capabilities` is public and DB-free.
     #[tokio::test]
-    async fn capabilities_resolves() {
-        let schema = build_schema();
+    async fn capabilities_is_public() {
+        let schema = schema_builder().finish();
         let res = schema
             .execute(
                 "{ capabilities { serverVersion apiVersion disciplines { id } \
@@ -118,8 +152,34 @@ mod tests {
         let caps = &data["capabilities"];
         assert_eq!(caps["apiVersion"], API_VERSION);
         assert_eq!(caps["serverVersion"], env!("CARGO_PKG_VERSION"));
-        // Core-only deployment: no disciplines until the module registry lands.
         assert!(caps["disciplines"].as_array().unwrap().is_empty());
         assert_eq!(caps["features"].as_array().unwrap().len(), 2);
+    }
+
+    /// Guards run before resolvers, so these need no Graph: an anonymous caller
+    /// is rejected with UNAUTHORIZED, an under-privileged one with FORBIDDEN.
+    #[tokio::test]
+    async fn me_requires_authentication() {
+        let schema = schema_builder().finish();
+        let res = schema.execute("{ me { id } }").await;
+        let ext = res.errors[0].extensions.as_ref().unwrap();
+        assert_eq!(
+            ext.get("code"),
+            Some(&async_graphql::Value::from("UNAUTHORIZED"))
+        );
+    }
+
+    #[tokio::test]
+    async fn users_requires_admin() {
+        let schema = schema_builder().finish();
+        // VIEWER is authenticated but under-privileged for an ADMIN field.
+        let res = schema
+            .execute(Request::new("{ users { edges { node { id } } } }").data(auth(Role::Viewer)))
+            .await;
+        let ext = res.errors[0].extensions.as_ref().unwrap();
+        assert_eq!(
+            ext.get("code"),
+            Some(&async_graphql::Value::from("FORBIDDEN"))
+        );
     }
 }

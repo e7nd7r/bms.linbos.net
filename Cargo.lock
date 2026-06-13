@@ -381,6 +381,15 @@ dependencies = [
 [[package]]
 name = "bms-core"
 version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "async-graphql",
+ "async-trait",
+ "chrono",
+ "neo4rs",
+ "tracing",
+ "ulid",
+]
 
 [[package]]
 name = "bms-entomology"
