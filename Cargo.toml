@@ -35,6 +35,7 @@ tower-http = { version = "0.6", features = ["trace", "request-id", "util"] }
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 figment = { version = "0.10", features = ["env", "toml"] }
+async-trait = "0.1"
 
 # Observability (DES-004 §9). OpenTelemetry is the single source of truth for
 # traces/metrics/logs; a Prometheus pull endpoint runs in parallel. Whole

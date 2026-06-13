@@ -14,6 +14,14 @@ name = "bms_core"
 path = "src/lib.rs"
 
 [dependencies]
+# API surface (EPIC002-F2: auth) — bms-core owns the :User schema + role guards.
+async-graphql.workspace = true
+neo4rs.workspace = true
+ulid.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+async-trait.workspace = true
 
 [lints]
 workspace = true
