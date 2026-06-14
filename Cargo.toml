@@ -37,6 +37,20 @@ serde = { version = "1", features = ["derive"] }
 figment = { version = "0.10", features = ["env", "toml"] }
 async-trait = "0.1"
 
+# Auth — local password provider (EPIC002-F2, DES-007). `rand` pinned to 0.8 so
+# its `rand_core` (0.6) matches what `rsa` 0.9 + `argon2` 0.5 expect.
+argon2 = "0.5"
+# `rust_crypto` picks the pure-Rust signing backend (no C toolchain), matching
+# the pure-Rust `rsa` crate; jsonwebtoken 10 requires one provider be chosen.
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto", "use_pem"] }
+rsa = { version = "0.9", features = ["pem"] }
+rand = "0.8"
+base64 = "0.22"
+thiserror = "2"
+# Password-strength estimation (bundles common-password/dictionary lists +
+# pattern detection) — replaces a hand-maintained blocklist.
+zxcvbn = "3"
+
 # Observability (DES-004 §9). OpenTelemetry is the single source of truth for
 # traces/metrics/logs; a Prometheus pull endpoint runs in parallel. Whole
 # stack pinned together at 0.32 (tracing-opentelemetry 0.33 pairs with it).

@@ -24,6 +24,46 @@ pub struct ServeConfig {
     pub neo4j: Neo4jConfig,
     /// Observability (DES-004 §9).
     pub otel: OtelConfig,
+    /// Authentication (DES-007).
+    pub auth: AuthConfig,
+}
+
+/// Authentication configuration (DES-007 §Local-provider configuration +
+/// §Bootstrap admin). WorkOS lands in F2-03.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthConfig {
+    pub local: LocalAuthConfig,
+    pub bootstrap: BootstrapAdminConfig,
+}
+
+/// Local password provider knobs (DES-007 §Local-provider configuration).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalAuthConfig {
+    /// `BMS_AUTH_LOCAL_SIGNING_KEY_PATH` — RSA private key for session JWTs,
+    /// generated at first startup if absent.
+    pub signing_key_path: String,
+    /// `BMS_AUTH_LOCAL_TOKEN_TTL_SECONDS` — session lifetime; capped at 3600 in
+    /// v1 (no refresh tokens — DES-007 Open Question 1).
+    pub token_ttl_seconds: u64,
+}
+
+/// Break-glass admin seeded at startup (DES-007 §Bootstrap admin). All three
+/// must be set for bootstrap to fire; safe to remove after the first run.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BootstrapAdminConfig {
+    pub provider_id: Option<String>,
+    pub subject: Option<String>,
+    pub password: Option<String>,
+}
+
+/// Maximum session TTL in v1 (DES-007 — no refresh tokens yet).
+const MAX_TOKEN_TTL_SECONDS: u64 = 3600;
+
+impl LocalAuthConfig {
+    /// Session TTL as a [`Duration`], clamped to the v1 ceiling.
+    pub fn token_ttl(&self) -> Duration {
+        Duration::from_secs(self.token_ttl_seconds.min(MAX_TOKEN_TTL_SECONDS))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +118,13 @@ impl Default for ServeConfig {
                 otlp_log_level: "info".to_string(),
                 metric_export_interval_ms: 60_000,
             },
+            auth: AuthConfig {
+                local: LocalAuthConfig {
+                    signing_key_path: "/var/lib/bms/local-signing-key.pem".to_string(),
+                    token_ttl_seconds: 3600,
+                },
+                bootstrap: BootstrapAdminConfig::default(),
+            },
         }
     }
 }
@@ -101,6 +148,23 @@ const ENV_KEYS: &[(&str, &str)] = &[
     (
         "OTEL_METRIC_EXPORT_INTERVAL",
         "otel.metric_export_interval_ms",
+    ),
+    (
+        "BMS_AUTH_LOCAL_SIGNING_KEY_PATH",
+        "auth.local.signing_key_path",
+    ),
+    (
+        "BMS_AUTH_LOCAL_TOKEN_TTL_SECONDS",
+        "auth.local.token_ttl_seconds",
+    ),
+    (
+        "BMS_AUTH_BOOTSTRAP_ADMIN_PROVIDER_ID",
+        "auth.bootstrap.provider_id",
+    ),
+    ("BMS_AUTH_BOOTSTRAP_ADMIN_SUBJECT", "auth.bootstrap.subject"),
+    (
+        "BMS_AUTH_BOOTSTRAP_ADMIN_PASSWORD",
+        "auth.bootstrap.password",
     ),
 ];
 
