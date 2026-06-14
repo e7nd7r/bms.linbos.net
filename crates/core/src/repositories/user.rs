@@ -64,6 +64,18 @@ impl<'a> UserRepo<'a> {
         .await
     }
 
+    /// Stamp `lastSeenAt = now()` on a successful authentication. Not audit-by-
+    /// stamp (no actor) — just a liveness timestamp.
+    pub async fn touch_last_seen(&self, user_id: &str) -> Result<()> {
+        self.graph
+            .run(
+                query("MATCH (u:User {userId: $id}) SET u.lastSeenAt = datetime()")
+                    .param("id", user_id),
+            )
+            .await?;
+        Ok(())
+    }
+
     /// One page ordered by `userId` (a ULID, so lexicographic == chronological),
     /// plus the total count for the connection's `pageInfo`.
     pub async fn list_page(&self, limit: i64, offset: i64) -> Result<(Vec<User>, i64)> {

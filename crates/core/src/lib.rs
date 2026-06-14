@@ -13,11 +13,11 @@
 //! - [`infra`] — `DatabaseAdapter` (Neo4j) + `CloudProvider` (S3/MinIO)
 //! - [`actions`] — use-case / application services
 //! - [`api`] — this context's GraphQL + REST surface
-//!
-//! Phase A scaffold: structure only, **no domain logic yet**.
+//! - [`auth`] — multi-provider authentication (DES-007)
 
 pub mod actions;
 pub mod api;
+pub mod auth;
 pub mod domain;
 pub mod infra;
 pub mod repositories;

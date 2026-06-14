@@ -17,6 +17,11 @@ pub mod codes {
     pub const USER_DISABLED: &str = "USER_DISABLED";
     pub const SELF_DEMOTION_FORBIDDEN: &str = "SELF_DEMOTION_FORBIDDEN";
     pub const NOT_FOUND: &str = "NOT_FOUND";
+    // Local-provider codes (DES-007 §Error codes).
+    pub const INVALID_CREDENTIALS: &str = "INVALID_CREDENTIALS";
+    pub const PASSWORD_TOO_WEAK: &str = "PASSWORD_TOO_WEAK";
+    pub const NOT_LOCAL_USER: &str = "NOT_LOCAL_USER";
+    pub const LOCKED_OUT: &str = "LOCKED_OUT";
 }
 
 /// Build an async-graphql error carrying a machine-readable `code` extension.
@@ -42,16 +47,24 @@ impl AuthContext {
     }
 }
 
+/// A valid token whose `:User` cannot be used (disabled, or not provisioned).
+/// The auth middleware attaches this to the request so guards can surface the
+/// precise code instead of a bare `UNAUTHORIZED`. Holds the error code.
+#[derive(Clone, Debug)]
+pub struct AuthRejection(pub &'static str);
+
 // --- Authenticator seam ----------------------------------------------------
 
-/// Outcome of resolving a bearer token. F2-01 only ever yields `Anonymous`
-/// (no provider registry yet); F2-02 adds `Authenticated`.
+/// Outcome of resolving a bearer token.
 #[derive(Debug)]
 pub enum AuthOutcome {
     /// No token, or a token that no configured provider can verify.
     Anonymous,
     /// Verified token mapped to an active `:User`.
     Authenticated(AuthContext),
+    /// Token verified, but the `:User` is unusable — carries the error code
+    /// (`USER_DISABLED` / `USER_NOT_PROVISIONED`).
+    Rejected(&'static str),
 }
 
 /// Resolves a bearer token to an [`AuthOutcome`]. The provider registry +
@@ -81,7 +94,9 @@ impl Authenticator for DenyAll {
 // --- GraphQL guards --------------------------------------------------------
 
 /// Field guard requiring at least a given [`Role`]. Reads [`AuthContext`] from
-/// the request data; absent ⇒ `UNAUTHORIZED`, insufficient ⇒ `FORBIDDEN`.
+/// the request data: authenticated + sufficient ⇒ ok; authenticated + under
+/// ⇒ `FORBIDDEN`; otherwise a precise [`AuthRejection`] code if present, else
+/// `UNAUTHORIZED`.
 pub struct RoleGuard(Role);
 
 // async-graphql's `Guard` uses a native `async fn` (AFIT) — implement it
@@ -89,12 +104,17 @@ pub struct RoleGuard(Role);
 impl Guard for RoleGuard {
     async fn check(&self, ctx: &Context<'_>) -> Result<()> {
         match ctx.data_opt::<AuthContext>() {
-            None => Err(coded_error(codes::UNAUTHORIZED, "authentication required")),
             Some(auth) if auth.has_role(self.0) => Ok(()),
             Some(_) => Err(coded_error(
                 codes::FORBIDDEN,
                 format!("requires role {} or higher", self.0.as_stored()),
             )),
+            // No usable context: surface the precise rejection if the token was
+            // valid-but-unusable, else a bare UNAUTHORIZED.
+            None => match ctx.data_opt::<AuthRejection>() {
+                Some(rej) => Err(coded_error(rej.0, "not authorized")),
+                None => Err(coded_error(codes::UNAUTHORIZED, "authentication required")),
+            },
         }
     }
 }

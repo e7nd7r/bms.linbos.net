@@ -7,13 +7,17 @@
 //! interface — that interface is established in F3.
 
 use async_graphql::connection::{Connection, Edge, EmptyFields};
-use async_graphql::{Context, Object, Result, ID};
+use async_graphql::{Context, Error, ErrorExtensions, Object, Result, ID};
 use chrono::{DateTime, Utc};
 use neo4rs::Graph;
 
 use crate::api::auth::{admin, authenticated, coded_error, codes, AuthContext};
+use crate::auth::credential::LocalCredentialRepo;
+use crate::auth::password;
 use crate::domain::user::{Role, User, UserStatus};
 use crate::repositories::user::{NewUser, UserRepo};
+
+const LOCAL_PROVIDER: &str = "local";
 
 const ID_PREFIX: &str = "user_";
 const DEFAULT_PAGE: i32 = 20;
@@ -260,6 +264,83 @@ impl UserMutation {
             .map(UserObject)
             .ok_or_else(|| coded_error(codes::NOT_FOUND, "user not found"))
     }
+
+    /// Change the caller's own password (any role; local users only). Requires
+    /// the current password as a session-theft guardrail (DES-007 §Password
+    /// mutations). Resets the lockout/failure counter via `set_password`.
+    #[graphql(guard = "authenticated()")]
+    async fn change_password(
+        &self,
+        ctx: &Context<'_>,
+        current_password: String,
+        new_password: String,
+    ) -> Result<bool> {
+        let auth = caller(ctx)?;
+        if auth.provider_id != LOCAL_PROVIDER {
+            return Err(coded_error(
+                codes::NOT_LOCAL_USER,
+                "only local users have a password",
+            ));
+        }
+        let repo = LocalCredentialRepo::new(graph(ctx)?);
+        let login = repo
+            .find(&auth.subject)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| coded_error(codes::NOT_LOCAL_USER, "no local credential to change"))?;
+
+        if !password::verify(&current_password, &login.password_hash).map_err(internal)? {
+            return Err(coded_error(
+                codes::INVALID_CREDENTIALS,
+                "current password is incorrect",
+            ));
+        }
+        enforce_password_policy(&new_password)?;
+        let hash = password::hash(&new_password).map_err(internal)?;
+        repo.set_password(&auth.user_id, &hash, &auth.user_id)
+            .await
+            .map_err(internal)?;
+        Ok(true)
+    }
+
+    /// Force-set a local user's password (ADMIN). For "forgot password" recovery;
+    /// no current-password check (DES-007 §Password mutations). Rejects non-local
+    /// users with `NOT_LOCAL_USER`.
+    #[graphql(guard = "admin()")]
+    async fn set_user_password(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        new_password: String,
+    ) -> Result<bool> {
+        let auth = caller(ctx)?;
+        let user_id = decode_id(&id)?;
+        enforce_password_policy(&new_password)?;
+        let hash = password::hash(&new_password).map_err(internal)?;
+        let ok = LocalCredentialRepo::new(graph(ctx)?)
+            .set_password(&user_id, &hash, &auth.user_id)
+            .await
+            .map_err(internal)?;
+        if !ok {
+            return Err(coded_error(
+                codes::NOT_LOCAL_USER,
+                "no local user with that id",
+            ));
+        }
+        Ok(true)
+    }
+}
+
+/// Enforce the password policy, mapping a rejection to `PASSWORD_TOO_WEAK` with a
+/// machine-readable `reason` extension (`length` / `weak`) per DES-007.
+fn enforce_password_policy(pw: &str) -> Result<()> {
+    password::validate(pw).map_err(|e| {
+        let (msg, reason) = (e.to_string(), e.reason());
+        Error::new(msg).extend_with(|_, ext| {
+            ext.set("code", codes::PASSWORD_TOO_WEAK);
+            ext.set("reason", reason);
+        })
+    })
 }
 
 /// Refuse a demotion/disable that would lock out admin access: the caller

@@ -11,16 +11,24 @@ mod http;
 mod observability;
 mod state;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use bms_core::api::auth::{Authenticator, DenyAll};
+use bms_core::api::auth::Authenticator;
+use bms_core::auth::authenticator::ProviderAuthenticator;
+use bms_core::auth::credential::LocalCredentialRepo;
+use bms_core::auth::jwt::SessionKeys;
+use bms_core::auth::local::LocalProvider;
+use bms_core::auth::password;
+use bms_core::auth::registry::ProviderRegistry;
 use bms_core::repositories::user::UserRepo;
 use neo4rs::Graph;
 use tokio::net::TcpListener;
 use tokio::signal;
+use ulid::Ulid;
 
-use config::ServeConfig;
+use config::{BootstrapAdminConfig, ServeConfig};
 use state::AppState;
 
 /// Boot the API server and run until a shutdown signal arrives.
@@ -42,14 +50,40 @@ pub async fn run() -> Result<()> {
         .await
         .context("ensuring :User constraints")?;
 
-    // F2-01: deny-all authenticator (no identity provider yet). F2-02 replaces
-    // this with the real provider registry.
-    let authenticator: Arc<dyn Authenticator> = Arc::new(DenyAll);
+    // Local session signing key — loaded from (or generated at) the configured
+    // path, published as JWKS so the local provider verifies its own tokens
+    // through the same path a federated provider would (DES-007).
+    let session_keys = Arc::new(
+        SessionKeys::load_or_generate(Path::new(&cfg.auth.local.signing_key_path))
+            .context("loading local session signing key")?,
+    );
+
+    // Compose the provider registry. Local is always on (DES-007); WorkOS joins
+    // in F2-03.
+    let mut registry = ProviderRegistry::new();
+    registry.register(Arc::new(LocalProvider::new(
+        graph.clone(),
+        Arc::clone(&session_keys),
+    )));
+    let registry = Arc::new(registry);
+
+    // Seed the break-glass admin if configured (idempotent — DES-007 §Bootstrap).
+    bootstrap_admin(&graph, &cfg.auth.bootstrap)
+        .await
+        .context("bootstrapping admin")?;
+
+    let authenticator: Arc<dyn Authenticator> = Arc::new(ProviderAuthenticator::new(
+        Arc::clone(&registry),
+        graph.clone(),
+    ));
 
     let state = AppState {
         schema: graphql::build_schema(graph.clone()),
         graph,
         authenticator,
+        registry,
+        session_keys,
+        token_ttl: cfg.auth.local.token_ttl(),
         prometheus: telemetry.prometheus.clone(),
     };
 
@@ -67,6 +101,37 @@ pub async fn run() -> Result<()> {
     telemetry.shutdown();
     tracing::info!("bms serve: stopped");
     result
+}
+
+/// Seed the break-glass admin from `BMS_AUTH_BOOTSTRAP_ADMIN_*` (DES-007
+/// §Bootstrap admin). Fires only when all required vars are set; idempotent, so
+/// safe to leave configured across restarts. Only the local provider is
+/// supported in F2-02 (it owns the credential); other providers no-op with a
+/// warning until their bootstrap path exists.
+async fn bootstrap_admin(graph: &Graph, cfg: &BootstrapAdminConfig) -> Result<()> {
+    let (Some(provider_id), Some(subject)) = (cfg.provider_id.as_deref(), cfg.subject.as_deref())
+    else {
+        return Ok(()); // not configured — nothing to seed
+    };
+    if provider_id != "local" {
+        tracing::warn!(
+            provider_id,
+            "bootstrap admin requested for a non-local provider; skipping (F2-02 seeds local only)"
+        );
+        return Ok(());
+    }
+    let Some(pw) = cfg.password.as_deref() else {
+        anyhow::bail!("BMS_AUTH_BOOTSTRAP_ADMIN_PASSWORD is required to bootstrap a local admin");
+    };
+    password::validate(pw)
+        .map_err(|e| anyhow::anyhow!("bootstrap admin password rejected: {e}"))?;
+    let hash = password::hash(pw).context("hashing bootstrap admin password")?;
+    let user_id = Ulid::new().to_string();
+    LocalCredentialRepo::new(graph)
+        .bootstrap_admin(subject, &hash, &user_id)
+        .await?;
+    tracing::info!(subject, "bootstrap admin ensured (local provider)");
+    Ok(())
 }
 
 /// Resolve on Ctrl-C or SIGTERM.

@@ -14,16 +14,20 @@
 use async_graphql::http::GraphiQLSource;
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Extension, Router};
-use bms_core::api::auth::{check_role, AuthContext, AuthOutcome};
+use axum::{Extension, Json, Router};
+use bms_core::api::auth::{check_role, codes, AuthContext, AuthOutcome, AuthRejection};
+use bms_core::auth::provider::AuthError;
 use bms_core::domain::user::Role;
+use bms_core::repositories::user::UserRepo;
+use chrono::{DateTime, Utc};
 use opentelemetry::propagation::Extractor;
 use prometheus::Encoder;
+use serde::{Deserialize, Serialize};
 use tower::ServiceBuilder;
 use tower_http::request_id::{
     MakeRequestId, PropagateRequestIdLayer, RequestId, SetRequestIdLayer,
@@ -47,6 +51,8 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .route("/graphql", post(graphql_handler).get(graphiql))
+        .route("/v1/auth/login", post(login))
+        .route("/v1/auth/local/jwks", get(local_jwks))
         .route("/health", get(health))
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
@@ -61,11 +67,17 @@ pub fn router(state: AppState) -> Router {
 async fn graphql_handler(
     State(state): State<AppState>,
     auth: Option<Extension<AuthContext>>,
+    rejection: Option<Extension<AuthRejection>>,
     req: GraphQLRequest,
 ) -> GraphQLResponse {
     let mut request = req.into_inner();
     if let Some(Extension(ctx)) = auth {
         request = request.data(ctx);
+    }
+    // A valid-but-unusable token: forward the precise code so field guards can
+    // surface USER_DISABLED / USER_NOT_PROVISIONED instead of bare UNAUTHORIZED.
+    if let Some(Extension(rej)) = rejection {
+        request = request.data(rej);
     }
     state.schema.execute(request).await.into()
 }
@@ -73,6 +85,108 @@ async fn graphql_handler(
 /// GraphiQL playground (dev convenience; the UI, not a query transport).
 async fn graphiql() -> Html<String> {
     Html(GraphiQLSource::build().endpoint("/graphql").finish())
+}
+
+// --- Auth endpoints --------------------------------------------------------
+
+/// `POST /v1/auth/login` request body (DES-007 §POST /v1/auth/login).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginRequest {
+    provider_id: String,
+    username: String,
+    password: String,
+}
+
+/// `POST /v1/auth/login` success body.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginResponse {
+    token: String,
+    expires_at: DateTime<Utc>,
+    user: LoginUser,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginUser {
+    id: String,
+    display_name: String,
+    role: String,
+}
+
+/// Password login. Dispatches to `registry.by_id(providerId).verify_password`,
+/// then issues a BMS-signed session token. Errors are RFC 7807 problems with the
+/// DES-007 error codes; wrong-password and unknown-username collapse to the same
+/// `401 INVALID_CREDENTIALS` to avoid username enumeration.
+async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> Response {
+    // Unknown provider, or one that has no password transport → 400.
+    let Some(provider) = state.registry.by_id(&req.provider_id) else {
+        return problem(400, codes::INVALID_CREDENTIALS);
+    };
+
+    let subject = match provider.verify_password(&req.username, &req.password).await {
+        Ok(s) => s,
+        Err(AuthError::NotSupported) => return problem(400, codes::INVALID_CREDENTIALS),
+        Err(AuthError::LockedOut(until)) => return locked_out(until),
+        Err(AuthError::InvalidCredentials) => return problem(401, codes::INVALID_CREDENTIALS),
+        Err(e) => {
+            tracing::error!(error = %e, "login: provider verification failed");
+            return problem(500, "INTERNAL");
+        }
+    };
+
+    // Verified identity → resolve the `:User` for role + display name. Absent ⇒
+    // not provisioned (local users are created explicitly — no auto-provision).
+    let user = match UserRepo::new(&state.graph)
+        .find_by_provider_subject(provider.id(), &subject.subject)
+        .await
+    {
+        Ok(Some(u)) => u,
+        Ok(None) => return problem(403, codes::USER_NOT_PROVISIONED),
+        Err(e) => {
+            tracing::error!(error = ?e, "login: user lookup failed");
+            return problem(500, "INTERNAL");
+        }
+    };
+    if user.status == bms_core::domain::user::UserStatus::Disabled {
+        return problem(403, codes::USER_DISABLED);
+    }
+
+    let (token, expires_at) = match state.session_keys.issue(&subject.subject, state.token_ttl) {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::error!(error = ?e, "login: issuing session token failed");
+            return problem(500, "INTERNAL");
+        }
+    };
+
+    Json(LoginResponse {
+        token,
+        expires_at,
+        user: LoginUser {
+            id: format!("user_{}", user.user_id),
+            display_name: user.display_name,
+            role: user.role.as_stored().to_string(),
+        },
+    })
+    .into_response()
+}
+
+/// `429 LOCKED_OUT` with `Retry-After` (seconds until the lock lifts).
+fn locked_out(until: DateTime<Utc>) -> Response {
+    let secs = (until - Utc::now()).num_seconds().max(0);
+    let mut resp = problem(429, codes::LOCKED_OUT);
+    if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+        resp.headers_mut().insert(RETRY_AFTER, value);
+    }
+    resp
+}
+
+/// `GET /v1/auth/local/jwks` — the local provider's public signing key, so a
+/// client (or this server) can verify session tokens via JWKS (DES-007).
+async fn local_jwks(State(state): State<AppState>) -> Response {
+    Json(state.session_keys.jwks().clone()).into_response()
 }
 
 // --- Ops endpoints ---------------------------------------------------------
@@ -153,10 +267,10 @@ async fn extract_traceparent(req: Request, next: Next) -> Response {
 }
 
 /// Resolve the bearer token via the [`Authenticator`](bms_core::api::auth::Authenticator)
-/// and attach the resulting [`AuthContext`] to the request. Anonymous / failed
-/// auth attaches nothing — per-operation guards (GraphQL field guards, REST
-/// `require_role`) decide what that means. F2-01's deny-all authenticator never
-/// attaches a context; F2-02 swaps in real verification.
+/// and attach the outcome to the request: an [`AuthContext`] when authenticated,
+/// an [`AuthRejection`] (precise code) for a valid-but-unusable `:User`, nothing
+/// when anonymous. Per-operation guards (GraphQL field guards, REST
+/// `require_role`) decide what each means.
 async fn authenticate(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let bearer = req
         .headers()
@@ -164,10 +278,14 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
         .and_then(|v| v.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .map(str::to_owned);
-    if let AuthOutcome::Authenticated(ctx) =
-        state.authenticator.authenticate(bearer.as_deref()).await
-    {
-        req.extensions_mut().insert(ctx);
+    match state.authenticator.authenticate(bearer.as_deref()).await {
+        AuthOutcome::Authenticated(ctx) => {
+            req.extensions_mut().insert(ctx);
+        }
+        AuthOutcome::Rejected(code) => {
+            req.extensions_mut().insert(AuthRejection(code));
+        }
+        AuthOutcome::Anonymous => {}
     }
     next.run(req).await
 }
