@@ -34,6 +34,8 @@ zxcvbn.workspace = true
 sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# WorkOS federation provider (EPIC002-F2-03) — JWKS fetch over HTTPS.
+reqwest.workspace = true
 
 [lints]
 workspace = true

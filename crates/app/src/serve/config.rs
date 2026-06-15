@@ -29,11 +29,30 @@ pub struct ServeConfig {
 }
 
 /// Authentication configuration (DES-007 §Local-provider configuration +
-/// §Bootstrap admin). WorkOS lands in F2-03.
+/// §Bootstrap admin + §WorkOS provider).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthConfig {
     pub local: LocalAuthConfig,
     pub bootstrap: BootstrapAdminConfig,
+    pub workos: WorkOsAuthConfig,
+    /// `BMS_OIDC_JWKS_CACHE_TTL_SECONDS` — JWKS cache lifetime for federated
+    /// providers (DES-007 §Configuration matrix). Default 3600.
+    pub jwks_cache_ttl_seconds: u64,
+}
+
+/// WorkOS federation provider knobs (DES-007 §WorkOS provider). Off by default;
+/// registered only when `enabled` (so the same binary ships to deployments that
+/// don't use WorkOS). No auto-provisioning — admins invite users explicitly.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WorkOsAuthConfig {
+    /// `BMS_AUTH_WORKOS_ENABLED` — register the provider.
+    pub enabled: bool,
+    /// `BMS_AUTH_WORKOS_CLIENT_ID` — also the expected token `aud`.
+    pub client_id: Option<String>,
+    /// `BMS_AUTH_WORKOS_JWKS_URL` — JWKS endpoint for signature verification.
+    pub jwks_url: Option<String>,
+    /// `BMS_AUTH_WORKOS_ISSUER` — expected `iss` (and registry routing key).
+    pub issuer: Option<String>,
 }
 
 /// Local password provider knobs (DES-007 §Local-provider configuration).
@@ -63,6 +82,13 @@ impl LocalAuthConfig {
     /// Session TTL as a [`Duration`], clamped to the v1 ceiling.
     pub fn token_ttl(&self) -> Duration {
         Duration::from_secs(self.token_ttl_seconds.min(MAX_TOKEN_TTL_SECONDS))
+    }
+}
+
+impl AuthConfig {
+    /// JWKS cache lifetime for federated providers as a [`Duration`].
+    pub fn jwks_cache_ttl(&self) -> Duration {
+        Duration::from_secs(self.jwks_cache_ttl_seconds)
     }
 }
 
@@ -124,6 +150,8 @@ impl Default for ServeConfig {
                     token_ttl_seconds: 3600,
                 },
                 bootstrap: BootstrapAdminConfig::default(),
+                workos: WorkOsAuthConfig::default(),
+                jwks_cache_ttl_seconds: 3600,
             },
         }
     }
@@ -165,6 +193,14 @@ const ENV_KEYS: &[(&str, &str)] = &[
     (
         "BMS_AUTH_BOOTSTRAP_ADMIN_PASSWORD",
         "auth.bootstrap.password",
+    ),
+    ("BMS_AUTH_WORKOS_ENABLED", "auth.workos.enabled"),
+    ("BMS_AUTH_WORKOS_CLIENT_ID", "auth.workos.client_id"),
+    ("BMS_AUTH_WORKOS_JWKS_URL", "auth.workos.jwks_url"),
+    ("BMS_AUTH_WORKOS_ISSUER", "auth.workos.issuer"),
+    (
+        "BMS_OIDC_JWKS_CACHE_TTL_SECONDS",
+        "auth.jwks_cache_ttl_seconds",
     ),
 ];
 

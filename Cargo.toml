@@ -50,6 +50,9 @@ thiserror = "2"
 # Password-strength estimation (bundles common-password/dictionary lists +
 # pattern detection) — replaces a hand-maintained blocklist.
 zxcvbn = "3"
+# JWKS fetching for federated providers (WorkOS — EPIC002-F2-03). rustls (no
+# native-tls C toolchain), matching the rest of the stack; `json` for JWKS parse.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 # Observability (DES-004 §9). OpenTelemetry is the single source of truth for
 # traces/metrics/logs; a Prometheus pull endpoint runs in parallel. Whole

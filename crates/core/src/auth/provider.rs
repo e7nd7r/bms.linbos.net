@@ -47,8 +47,10 @@ pub trait IdentityProvider: Send + Sync + 'static {
     fn id(&self) -> &str;
 
     /// The JWT `iss` value(s) this provider's tokens carry. Used by the bearer
-    /// middleware to route an incoming token to the right provider.
-    fn issuers(&self) -> &[&str];
+    /// middleware to route an incoming token to the right provider. Owned
+    /// because federated issuers come from runtime config (read once at
+    /// registration).
+    fn issuers(&self) -> Vec<String>;
 
     /// Verify a bearer token issued by (or on behalf of) this provider —
     /// signature + claims — and return the normalised identity.
