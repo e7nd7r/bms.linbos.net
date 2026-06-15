@@ -20,8 +20,7 @@ impl ProviderRegistry {
     /// Register a provider under its id and each of its issuers.
     pub fn register(&mut self, provider: Arc<dyn IdentityProvider>) {
         for issuer in provider.issuers() {
-            self.by_issuer
-                .insert((*issuer).to_string(), Arc::clone(&provider));
+            self.by_issuer.insert(issuer, Arc::clone(&provider));
         }
         self.by_id.insert(provider.id().to_string(), provider);
     }
@@ -43,7 +42,7 @@ mod tests {
 
     struct FakeProvider {
         id: &'static str,
-        issuers: Vec<&'static str>,
+        issuers: Vec<String>,
     }
 
     #[async_trait]
@@ -51,8 +50,8 @@ mod tests {
         fn id(&self) -> &str {
             self.id
         }
-        fn issuers(&self) -> &[&str] {
-            &self.issuers
+        fn issuers(&self) -> Vec<String> {
+            self.issuers.clone()
         }
         async fn verify_bearer(&self, _token: &str) -> Result<AuthenticatedSubject, AuthError> {
             Err(AuthError::NotSupported)
@@ -64,11 +63,14 @@ mod tests {
         let mut reg = ProviderRegistry::new();
         reg.register(Arc::new(FakeProvider {
             id: "local",
-            issuers: vec!["bms-local"],
+            issuers: vec!["bms-local".to_string()],
         }));
         reg.register(Arc::new(FakeProvider {
             id: "workos",
-            issuers: vec!["https://a.example", "https://b.example"],
+            issuers: vec![
+                "https://a.example".to_string(),
+                "https://b.example".to_string(),
+            ],
         }));
 
         assert_eq!(reg.by_id("local").unwrap().id(), "local");

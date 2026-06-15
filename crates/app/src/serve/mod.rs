@@ -22,6 +22,7 @@ use bms_core::auth::jwt::SessionKeys;
 use bms_core::auth::local::LocalProvider;
 use bms_core::auth::password;
 use bms_core::auth::registry::ProviderRegistry;
+use bms_core::auth::workos::{WorkOsProvider, WorkOsSettings};
 use bms_core::repositories::user::UserRepo;
 use neo4rs::Graph;
 use tokio::net::TcpListener;
@@ -58,13 +59,18 @@ pub async fn run() -> Result<()> {
             .context("loading local session signing key")?,
     );
 
-    // Compose the provider registry. Local is always on (DES-007); WorkOS joins
-    // in F2-03.
+    // Compose the provider registry. Local is always on (DES-007); WorkOS is
+    // registered only when configured so the same binary ships to deployments
+    // that don't use it.
     let mut registry = ProviderRegistry::new();
     registry.register(Arc::new(LocalProvider::new(
         graph.clone(),
         Arc::clone(&session_keys),
     )));
+    if let Some(workos) = build_workos(&cfg)? {
+        tracing::info!("WorkOS provider enabled");
+        registry.register(Arc::new(workos));
+    }
     let registry = Arc::new(registry);
 
     // Seed the break-glass admin if configured (idempotent — DES-007 §Bootstrap).
@@ -103,11 +109,36 @@ pub async fn run() -> Result<()> {
     result
 }
 
+/// Build the WorkOS provider from config when `BMS_AUTH_WORKOS_ENABLED=true`.
+/// Returns `Ok(None)` when disabled; errors if enabled but a required field
+/// (client id / JWKS URL / issuer) is missing — fail fast rather than register a
+/// half-configured provider that can never verify a token.
+fn build_workos(cfg: &ServeConfig) -> Result<Option<WorkOsProvider>> {
+    let w = &cfg.auth.workos;
+    if !w.enabled {
+        return Ok(None);
+    }
+    let require = |field: &str, val: &Option<String>| -> Result<String> {
+        val.clone()
+            .filter(|s| !s.trim().is_empty())
+            .with_context(|| format!("BMS_AUTH_WORKOS_ENABLED is set but {field} is missing"))
+    };
+    let settings = WorkOsSettings {
+        client_id: require("BMS_AUTH_WORKOS_CLIENT_ID", &w.client_id)?,
+        jwks_url: require("BMS_AUTH_WORKOS_JWKS_URL", &w.jwks_url)?,
+        issuer: require("BMS_AUTH_WORKOS_ISSUER", &w.issuer)?,
+        jwks_cache_ttl: cfg.auth.jwks_cache_ttl(),
+    };
+    Ok(Some(WorkOsProvider::new(settings)))
+}
+
 /// Seed the break-glass admin from `BMS_AUTH_BOOTSTRAP_ADMIN_*` (DES-007
 /// §Bootstrap admin). Fires only when all required vars are set; idempotent, so
-/// safe to leave configured across restarts. Only the local provider is
-/// supported in F2-02 (it owns the credential); other providers no-op with a
-/// warning until their bootstrap path exists.
+/// safe to leave configured across restarts. Seeds a **local** admin only — the
+/// recommended onboarding path even when WorkOS is the main IdP: bootstrap a
+/// local admin, log in, then `createUser` to invite the first WorkOS admin
+/// (`providerId: workos`, `subject:` their WorkOS `sub`). A direct WorkOS
+/// bootstrap can come later if the manual step proves painful.
 async fn bootstrap_admin(graph: &Graph, cfg: &BootstrapAdminConfig) -> Result<()> {
     let (Some(provider_id), Some(subject)) = (cfg.provider_id.as_deref(), cfg.subject.as_deref())
     else {
@@ -116,7 +147,8 @@ async fn bootstrap_admin(graph: &Graph, cfg: &BootstrapAdminConfig) -> Result<()
     if provider_id != "local" {
         tracing::warn!(
             provider_id,
-            "bootstrap admin requested for a non-local provider; skipping (F2-02 seeds local only)"
+            "bootstrap admin only supports the local provider; seed a local admin, then \
+             invite this provider's admin via the createUser mutation"
         );
         return Ok(());
     }

@@ -17,8 +17,6 @@ use super::lockout::lockout_after;
 use super::provider::{AuthError, AuthenticatedSubject, IdentityProvider};
 use crate::domain::user::UserStatus;
 
-const ISSUERS: &[&str] = &[ISSUER];
-
 pub struct LocalProvider {
     graph: Graph,
     keys: Arc<SessionKeys>,
@@ -36,8 +34,8 @@ impl IdentityProvider for LocalProvider {
         "local"
     }
 
-    fn issuers(&self) -> &[&str] {
-        ISSUERS
+    fn issuers(&self) -> Vec<String> {
+        vec![ISSUER.to_string()]
     }
 
     async fn verify_bearer(&self, token: &str) -> Result<AuthenticatedSubject, AuthError> {
