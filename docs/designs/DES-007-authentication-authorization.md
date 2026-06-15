@@ -80,7 +80,7 @@ full picture coherent in one place.
   **WorkOS** (opt-in).
 - Adding a new provider — checklist for future SAML, Auth0, Google
   Workspace, etc.
-- Per-provider auto-provisioning.
+- Explicit admin invitation of all users (no auto-provisioning).
 - Bootstrap admin policy.
 
 ## Non-Goals
@@ -107,8 +107,9 @@ full picture coherent in one place.
 - **OAuth client/M2M flows.** A future DES doc will cover
   machine-to-machine if ETL services start hitting the API. v1 ETL
   paths run locally and bypass HTTP auth.
-- **Self-service signup.** Admins create local users; auto-provisioning
-  is for federated providers only (and disabled by default).
+- **Self-service signup / auto-provisioning.** All users — local and
+  federated — are created explicitly by an admin (`createUser`); a
+  valid token for an uninvited subject is rejected, never auto-created.
 - **Operation-level audit trail as a first-class feature.** Mutations
   stamp `updatedBy`/`updatedAt` ("Audit-by-stamp" below) so "who last
   changed this" is answerable, but a full append-only audit log /
@@ -189,9 +190,9 @@ pub struct AuthenticatedSubject {
     /// Stable identifier inside this provider. For OIDC: the `sub`
     /// claim. For local: the username (immutable post-creation).
     pub subject: String,
-    /// Optional profile claims the provider can supply. Used for
-    /// auto-provisioning convenience only; never authoritative once
-    /// the :User exists.
+    /// Optional profile claims the provider can supply. Informational
+    /// only (e.g. to prefill an admin invite); never authoritative —
+    /// the :User's own fields win once it exists.
     pub email_hint: Option<String>,
     pub display_name_hint: Option<String>,
 }
@@ -377,36 +378,55 @@ below):
 
 ### Provisioning
 
-Per-provider configuration:
+**BMS does not auto-provision. Every `:User` is created explicitly by
+an admin** — for every provider, local and federated alike (amended
+2026-06-15, F2-03; supersedes the earlier per-provider
+auto-provisioning design).
 
-- `BMS_AUTH_<PROVIDER>_AUTO_PROVISION_ROLE` unset (default) → unknown
-  subject rejected with `403 USER_NOT_PROVISIONED`. Admin must create
-  the user explicitly.
-- `BMS_AUTH_<PROVIDER>_AUTO_PROVISION_ROLE=VIEWER` → first-sight
-  `:User` created with `role: VIEWER, status: ACTIVE`; proceed.
+A verified subject (valid token, signature + claims check out) with no
+matching `:User` is rejected with `403 USER_NOT_PROVISIONED`, full
+stop. The token proving SSO membership is **not** sufficient to grant
+access; an admin must have invited the user first.
 
-Per-provider config (rather than global) lets the WorkOS realm
-auto-provision (SSO is already gated to the right population) while
-the local realm stays closed (admins must set passwords explicitly).
+Onboarding a federated (e.g. WorkOS) user is therefore a two-step,
+admin-driven flow:
 
-When auto-provisioning fires, the new `:User` gets:
+1. The user authenticates once against the IdP so their stable
+   provider `subject` (the token `sub`) is known — or the admin reads
+   it from the IdP dashboard.
+2. An admin calls `createUser(providerId, subject, email, displayName,
+   role)` to mint the `:User`. The next request with that subject's
+   token then resolves to the new `:User` and is admitted.
 
-```cypher
-CREATE (u:User {
-  userId:      <new-ULID>,
-  providerId:  <provider.id>,
-  subject:     <authenticated.subject>,
-  email:       authenticated.email_hint  OR '<unknown>',
-  displayName: authenticated.display_name_hint OR authenticated.subject,
-  role:        <env-configured role>,
-  status:      'ACTIVE',
-  createdAt:   datetime(),
-  lastSeenAt:  datetime(),
-})
-```
+Rationale: a valid SSO token only proves the person exists in the
+IdP's directory, which is typically broader than the set who should
+have BMS access (and at a finer grain than role). Explicit invitation
+keeps the BMS population and its role assignment under deliberate
+admin control. Email-keyed invitations (invite `foo@org`; first login
+binds the `sub`) are a possible future convenience — see Open
+Questions — but v1 keys invitations on the provider `subject`.
 
-An admin can edit `email`/`displayName`/`role` afterward via the
-normal user-management mutations.
+There is no `BMS_AUTH_<PROVIDER>_AUTO_PROVISION_ROLE`; the
+`AuthenticatedSubject` profile hints (`email_hint`,
+`display_name_hint`) are currently informational only.
+
+### Bootstrap admin
+
+`BMS_AUTH_BOOTSTRAP_ADMIN_PROVIDER_ID` +
+`BMS_AUTH_BOOTSTRAP_ADMIN_SUBJECT` + (for local)
+`BMS_AUTH_BOOTSTRAP_ADMIN_PASSWORD`.
+
+Because there is no auto-provisioning, the bootstrap admin is the
+**only** way to get the first usable account onto a fresh database
+(otherwise no one could log in to invite anyone). v1 seeds a **local**
+admin only; federated first-admins are onboarded via the local admin
+(below).
+
+**Recommendation**: always bootstrap on the **local provider**, even
+if the deployment intends to use WorkOS for everyone else. This
+guarantees a break-glass admin that doesn't depend on WorkOS being
+reachable (e.g. if WorkOS misconfiguration locks out the SSO realm).
+The local admin can then create the first WorkOS admin once SSO is up.
 
 ### Bootstrap admin
 
@@ -697,7 +717,6 @@ Calling either on a WorkOS user returns `400 NOT_LOCAL_USER`.
 | `BMS_AUTH_LOCAL_ENABLED` | `true` | Always on by default; `false` disables `/v1/auth/login` for `local`, password mutations, and rejects local-user creation. |
 | `BMS_AUTH_LOCAL_SIGNING_KEY_PATH` | `/var/lib/bms/local-signing-key.pem` | RSA private key for session JWTs. Generated at first startup if absent. |
 | `BMS_AUTH_LOCAL_TOKEN_TTL_SECONDS` | `3600` | Session lifetime. Cannot exceed 3600 in v1 (no refresh tokens — Open Question 1). |
-| `BMS_AUTH_LOCAL_AUTO_PROVISION_ROLE` | unset (closed) | Documented as **not honoured** for the local provider — admins must set the password explicitly. |
 
 ---
 
@@ -715,8 +734,13 @@ BMS_AUTH_WORKOS_CLIENT_ID=client_01...     # WorkOS dashboard
 BMS_AUTH_WORKOS_API_KEY=sk_live_...        # for the optional code-exchange callback
 BMS_AUTH_WORKOS_JWKS_URL=https://api.workos.com/sso/jwks/<connection-id>
 BMS_AUTH_WORKOS_ISSUER=https://api.workos.com/user_management/<connection-id>
-BMS_AUTH_WORKOS_AUTO_PROVISION_ROLE=VIEWER
 ```
+
+`ENABLED` plus the three required fields (`CLIENT_ID`, `JWKS_URL`,
+`ISSUER`) register the provider; if `ENABLED` is set but any is
+missing, `bms serve` fails fast rather than registering a provider
+that can never verify a token. WorkOS users are invited by an admin
+like any other (no auto-provisioning).
 
 The `from_env_opt()` constructor returns `None` if `_ENABLED` is
 unset or false, allowing the same binary to ship to deployments that
@@ -774,9 +798,10 @@ WorkOS client-secret out of the UI. Defer until needed.
 3. **Conditional `registry.register(...)`** in
    `crates/app/src/main.rs`. One line.
 
-4. **Per-provider auto-provision env**:
-   `BMS_AUTH_<PROVIDER>_AUTO_PROVISION_ROLE`. The registry's wrapper
-   for `verify_bearer` reads it after a successful verification.
+4. **No provisioning config.** Users on the new provider are invited
+   by an admin via `createUser` like any other; a verified-but-unknown
+   subject is rejected with `USER_NOT_PROVISIONED`. Nothing per-provider
+   to configure.
 
 5. **Documentation** — add a subsection here in DES-007 mirroring
    the WorkOS section. Then add a row to the configuration matrix
@@ -803,7 +828,6 @@ on existing providers. The trait + registry are the only contracts.
 | `BMS_AUTH_WORKOS_API_KEY` | workos | server-side code exchange |
 | `BMS_AUTH_WORKOS_JWKS_URL` | workos | for signature verification |
 | `BMS_AUTH_WORKOS_ISSUER` | workos | `iss` claim value |
-| `BMS_AUTH_WORKOS_AUTO_PROVISION_ROLE` | workos | enable auto-provisioning |
 | `BMS_AUTH_BOOTSTRAP_ADMIN_PROVIDER_ID` | any | always `local` recommended |
 | `BMS_AUTH_BOOTSTRAP_ADMIN_SUBJECT` | any | the username/sub to make admin |
 | `BMS_AUTH_BOOTSTRAP_ADMIN_PASSWORD` | local-only | first password |
@@ -850,7 +874,7 @@ Authentication & authorization codes (also in DES-004 §18):
 |---|---|---|---|
 | `UNAUTHORIZED` | 401 | operation | Missing or invalid bearer token |
 | `FORBIDDEN` | 403 | operation \| field | Role insufficient for the operation |
-| `USER_NOT_PROVISIONED` | 403 | operation | Token valid, no `:User` row, auto-provisioning off |
+| `USER_NOT_PROVISIONED` | 403 | operation | Token valid, but no `:User` row — an admin must invite the user first |
 | `USER_DISABLED` | 403 | operation | `:User.status = DISABLED` |
 | `SELF_DEMOTION_FORBIDDEN` | 409 | operation | Admin tried to demote / disable themselves |
 | `INVALID_CREDENTIALS` | 401 | operation | Local-login wrong username/password |
@@ -903,6 +927,16 @@ ETL services, monitoring agents, etc.). Likely a separate `:ApiKey`
 node with scoped permissions and rotation. v1 ETL runs locally and
 bypasses HTTP auth.
 
+### Open Question 6 — Email-keyed invitations
+
+v1 keys invitations on the provider `subject` (for WorkOS, the token
+`sub`), which an admin must obtain from the IdP dashboard or a prior
+login — workable but clunky. A nicer flow: an admin invites by email
+(`createUserInvite(email, role)`), and the first login whose verified
+token carries that email binds the `:User`'s `subject` to the pending
+invite. Deferred — keys-on-`subject` is sufficient for the initial
+small admin population.
+
 ---
 
 ## Build path
@@ -912,8 +946,8 @@ EPIC002-F2 slices:
 | Card | Scope |
 |---|---|
 | `EPIC002-F2-01` | **Authorization core — `:User` + roles.** `:User` node migration with the composite `(providerId, subject)` unique constraint; placeholder auth middleware that always denies (until F2-02 provides verification); `Query.me`, `Query.user(id)`, `Query.users`, `Mutation.{createUser,updateUserRole,setUserStatus}`; async-graphql `Role::viewer()` / `editor()` / `admin()` guards; REST `require_role` middleware; `FORBIDDEN` / `USER_NOT_PROVISIONED` / `USER_DISABLED` / `SELF_DEMOTION_FORBIDDEN` error codes; `updatedBy`/`updatedAt` stamping helper available to mutation resolvers. |
-| `EPIC002-F2-02` | **Identity provider abstraction + local provider.** `IdentityProvider` trait, `ProviderRegistry`, `LocalProvider` (`:LocalCredential`, Argon2id, BMS-signed session JWT, `POST /v1/auth/login`, password mutations, lockout). Bootstrap-admin env handling. Integration tests cover happy path + 5/8/8-then-success lockout + auto-provision-off ↔ on. |
-| `EPIC002-F2-03` | **WorkOS provider.** `WorkOsProvider`, JWKS verification, per-provider auto-provisioning, mock-JWKS integration test. |
+| `EPIC002-F2-02` | **Identity provider abstraction + local provider.** `IdentityProvider` trait, `ProviderRegistry`, `LocalProvider` (`:LocalCredential`, Argon2id, BMS-signed session JWT, `POST /v1/auth/login`, password mutations, lockout). Bootstrap-admin env handling. Unit tests + live verification cover the login happy path, lockout escalation, and password mutations (no DB integration tests, per project convention). |
+| `EPIC002-F2-03` | **WorkOS provider.** `WorkOsProvider`, cached JWKS verification, registered when configured; **no auto-provisioning** (verified-but-unknown subjects rejected; admins invite via `createUser`). Mock-JWKS unit tests. |
 | (future) | One slice per added provider (SAML, Auth0, …). |
 
 ---
