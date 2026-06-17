@@ -22,6 +22,8 @@ chrono.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 async-trait.workspace = true
+# DataLoader spawner for request-scoped loaders (DES-004 §8, EPIC002-F3).
+tokio.workspace = true
 
 # Auth — local password provider (EPIC002-F2, DES-007).
 argon2.workspace = true
