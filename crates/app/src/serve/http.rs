@@ -79,6 +79,8 @@ async fn graphql_handler(
     if let Some(Extension(rej)) = rejection {
         request = request.data(rej);
     }
+    // Per-request DataLoaders (DES-004 §8) — no cross-request cache.
+    request = bms_core::api::attach_loaders(request, &state.graph);
     state.schema.execute(request).await.into()
 }
 

@@ -3,4 +3,7 @@
 //! layer — DES-001). Pure: no I/O. (Pragmatic exception: [`user`] value-object
 //! enums derive `async_graphql::Enum` — see the module note.)
 
+pub mod determination;
+pub mod media;
+pub mod taxon;
 pub mod user;
