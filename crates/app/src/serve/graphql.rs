@@ -11,15 +11,17 @@
 use async_graphql::{EmptySubscription, MergedObject, Object, Schema, SchemaBuilder, SimpleObject};
 use bms_core::api::auth::Public;
 use bms_core::api::{CoreMutation, CoreQuery};
+use bms_entomology::api::EntomologyQuery;
 use chrono::{DateTime, Utc};
 use neo4rs::Graph;
 
 /// API contract version reported by `capabilities` (tracks DES-004).
 const API_VERSION: &str = "1.0";
 
-/// Root query: the public `capabilities` field + every crate's query fragment.
+/// Root query: the public `capabilities` field + every crate's query fragment
+/// (the one place that knows about both core and entomology — DES-004 §2).
 #[derive(MergedObject, Default)]
-pub struct Query(CapabilitiesQuery, CoreQuery);
+pub struct Query(CapabilitiesQuery, CoreQuery, EntomologyQuery);
 
 /// Root mutation: every crate's mutation fragment.
 #[derive(MergedObject, Default)]

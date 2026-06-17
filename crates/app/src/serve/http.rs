@@ -81,6 +81,7 @@ async fn graphql_handler(
     }
     // Per-request DataLoaders (DES-004 §8) — no cross-request cache.
     request = bms_core::api::attach_loaders(request, &state.graph);
+    request = bms_entomology::api::attach_loaders(request, &state.graph);
     state.schema.execute(request).await.into()
 }
 
