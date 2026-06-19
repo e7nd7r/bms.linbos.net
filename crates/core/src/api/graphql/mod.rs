@@ -2,8 +2,15 @@
 //! per DES-001. The `app` crate merges these fragments into the root schema.
 
 pub mod loaders;
+pub mod people;
 pub mod species;
 pub mod user;
 
+pub use people::PeopleQuery;
 pub use species::SpeciesQuery;
 pub use user::{UserMutation, UserQuery};
+
+/// Reusable string-match filter input (DES-004 §4); defined with the species
+/// surface, re-exported here so every entity filter (and subdiscipline crates)
+/// can share one `StringFilter` GraphQL type.
+pub use species::StringFilter;
