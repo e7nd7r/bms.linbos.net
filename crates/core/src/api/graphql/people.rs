@@ -7,12 +7,14 @@
 //! plain field on `Person`/`Group` meanwhile.
 
 use async_graphql::connection::{Connection, Edge, EmptyFields};
-use async_graphql::{Context, InputObject, Object, OutputType, Result, SimpleObject, ID};
+use async_graphql::{
+    Context, InputObject, Interface, Object, OutputType, Result, SimpleObject, ID,
+};
 use neo4rs::Graph;
 
 use super::StringFilter;
 use crate::api::auth::{authenticated, coded_error, codes};
-use crate::domain::people::{Group, Organization, Person};
+use crate::domain::people::{Agent as DomainAgent, Group, Organization, Person};
 use crate::repositories::people::{
     GroupQuery as GroupRepoQuery, GroupRepo, OrganizationQuery as OrgRepoQuery, OrganizationRepo,
     PersonQuery as PersonRepoQuery, PersonRepo,
@@ -87,6 +89,30 @@ impl From<Organization> for OrganizationObject {
             organization_code: o.organization_code,
             name: o.name,
             country: o.country,
+        }
+    }
+}
+
+/// The `Agent` interface (`Person` | `Group`) — the `:Agent` umbrella in the
+/// graph. Exposes the common `id`/`displayName` so resolvers returning an agent
+/// (e.g. `Specimen.preparedBy`, `Determination.determinedBy`) can be read
+/// without a type fragment. Subdiscipline crates name this type for their own
+/// agent edges (the one-way `entomology → core` dependency).
+#[derive(Interface)]
+#[graphql(
+    field(name = "id", ty = "&ID"),
+    field(name = "display_name", ty = "&String")
+)]
+pub enum Agent {
+    Person(PersonObject),
+    Group(GroupObject),
+}
+
+impl From<DomainAgent> for Agent {
+    fn from(a: DomainAgent) -> Self {
+        match a {
+            DomainAgent::Person(p) => Agent::Person(p.into()),
+            DomainAgent::Group(g) => Agent::Group(g.into()),
         }
     }
 }

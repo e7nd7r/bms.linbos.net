@@ -5,7 +5,7 @@
 use anyhow::Result;
 use neo4rs::{query, Graph, Query, Row};
 
-use crate::domain::people::{Group, Organization, Person};
+use crate::domain::people::{Agent, Group, Organization, Person};
 
 const RETURN_PERSON: &str = "RETURN p.personId AS personId, p.personCode AS personCode, \
      coalesce(p.fullName, p.personCode) AS displayName, p.firstName AS firstName, \
@@ -22,6 +22,39 @@ fn where_of(clauses: &[&str]) -> String {
         String::new()
     } else {
         format!("WHERE {}", clauses.join(" AND "))
+    }
+}
+
+/// Cypher projection of an `:Agent` node (Person|Group), to be `RETURN`ed by any
+/// query that resolves an agent edge. The agent node must be bound as `a`; the
+/// caller prepends its own source-key column (e.g. `RETURN s.specimenId AS
+/// sourceId, {RETURN_AGENT_FIELDS}`). Map rows with [`agent_from_row`].
+pub const RETURN_AGENT_FIELDS: &str = "('Person' IN labels(a)) AS isPerson, \
+     a.personId AS personId, a.personCode AS personCode, \
+     a.groupId AS groupId, a.groupCode AS groupCode, \
+     coalesce(a.fullName, a.name, a.personCode, a.groupCode) AS agentDisplay, \
+     a.firstName AS firstName, a.lastName AS lastName, a.email AS email, a.country AS country";
+
+/// Map a row projected via [`RETURN_AGENT_FIELDS`] to a domain [`Agent`]. The
+/// `isPerson` label discriminator selects the variant, so only that variant's
+/// (non-null) id/code columns are read.
+pub fn agent_from_row(row: &Row) -> Result<Agent> {
+    if row.get::<bool>("isPerson")? {
+        Ok(Agent::Person(Person {
+            person_id: row.get("personId")?,
+            person_code: row.get("personCode")?,
+            display_name: row.get("agentDisplay")?,
+            first_name: row.get("firstName")?,
+            last_name: row.get("lastName")?,
+            email: row.get("email")?,
+            country: row.get("country")?,
+        }))
+    } else {
+        Ok(Agent::Group(Group {
+            group_id: row.get("groupId")?,
+            group_code: row.get("groupCode")?,
+            display_name: row.get("agentDisplay")?,
+        }))
     }
 }
 

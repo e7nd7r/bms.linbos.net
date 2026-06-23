@@ -19,7 +19,10 @@ use async_graphql::{
 };
 use neo4rs::Graph;
 
-use super::loaders::{DeterminationsByTaxonIdLoader, ImagesByTaxonIdLoader};
+use super::loaders::{
+    DeterminationsByTaxonIdLoader, DeterminedByByDeterminationIdLoader, ImagesByTaxonIdLoader,
+};
+use super::people::Agent;
 use crate::api::auth::{authenticated, coded_error, codes};
 use crate::domain::determination::Determination;
 use crate::domain::media::Image;
@@ -137,13 +140,17 @@ impl From<Image> for ImageObject {
     }
 }
 
-/// An identification event. `ofTaxon` / `by` traversals land in F3-03+.
+/// An identification event. The `determinedBy` edge (who identified it) is a
+/// core `Agent` (Person | Group); `ofTaxon` lands in a later slice.
 #[derive(SimpleObject)]
-#[graphql(name = "Determination")]
+#[graphql(complex, name = "Determination")]
 pub struct DeterminationObject {
     pub id: ID,
     pub date: Option<String>,
     pub current: bool,
+    /// Bare ULID, kept for the `determinedBy` loader key; not in the schema.
+    #[graphql(skip)]
+    determination_id: String,
 }
 
 impl From<Determination> for DeterminationObject {
@@ -152,7 +159,21 @@ impl From<Determination> for DeterminationObject {
             id: ID(format!("{DETERMINATION_PREFIX}{}", d.determination_id)),
             date: d.date,
             current: d.current,
+            determination_id: d.determination_id,
         }
+    }
+}
+
+#[ComplexObject]
+impl DeterminationObject {
+    /// The agent who made this identification (`DETERMINED_BY` → `:Agent`).
+    async fn determined_by(&self, ctx: &Context<'_>) -> Result<Option<Agent>> {
+        let loader = ctx.data_unchecked::<DataLoader<DeterminedByByDeterminationIdLoader>>();
+        Ok(loader
+            .load_one(self.determination_id.clone())
+            .await
+            .map_err(loader_err)?
+            .map(Agent::from))
     }
 }
 

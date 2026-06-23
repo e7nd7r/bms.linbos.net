@@ -13,7 +13,9 @@ use neo4rs::{query, Graph, Row};
 
 use crate::domain::determination::Determination;
 use crate::domain::media::Image;
+use crate::domain::people::Agent;
 use crate::domain::taxon::{Species, TaxonRank, TaxonomicStatus};
+use crate::repositories::people::{agent_from_row, RETURN_AGENT_FIELDS};
 
 /// Projection shared by every `Species` read; bound to alias `t`.
 const RETURN_SPECIES: &str = "RETURN t.taxonId AS taxonId, t.taxonCode AS taxonCode, \
@@ -140,6 +142,30 @@ impl<'a> SpeciesRepo<'a> {
                 date: row.get("date")?,
                 current: row.get("current")?,
             });
+        }
+        Ok(out)
+    }
+
+    /// Batch-load each determination's determiner agent
+    /// (`:Determination-[:DETERMINED_BY]->:Agent`), keyed by `determinationId`.
+    /// A determination records a single identification, so one agent per key.
+    pub async fn determiners_by_determination_ids(
+        &self,
+        determination_ids: &[String],
+    ) -> Result<HashMap<String, Agent>> {
+        let cypher = format!(
+            "MATCH (d:Determination)-[:DETERMINED_BY]->(a:Agent) \
+             WHERE d.determinationId IN $ids \
+             RETURN d.determinationId AS sourceId, {RETURN_AGENT_FIELDS}"
+        );
+        let mut stream = self
+            .graph
+            .execute(query(&cypher).param("ids", determination_ids))
+            .await?;
+        let mut out = HashMap::new();
+        while let Some(row) = stream.next().await? {
+            let source_id: String = row.get("sourceId")?;
+            out.insert(source_id, agent_from_row(&row)?);
         }
         Ok(out)
     }

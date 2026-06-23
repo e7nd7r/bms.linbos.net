@@ -171,6 +171,47 @@ mod tests {
         );
     }
 
+    /// The `Agent` interface is registered with `Person`/`Group` as members,
+    /// and the entomology/core agent edges reference it. Introspection is
+    /// DB-free (no resolver runs), so no Graph is needed.
+    #[tokio::test]
+    async fn agent_interface_and_edges_are_wired() {
+        let schema = schema_builder().finish();
+
+        let res = schema
+            .execute(
+                "{ __type(name: \"Agent\") { kind possibleTypes { name } } \
+                   specimen: __type(name: \"Specimen\") { fields { name } } \
+                   ce: __type(name: \"CollectionEvent\") { fields { name } } \
+                   det: __type(name: \"Determination\") { fields { name } } }",
+            )
+            .await;
+        assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+
+        assert_eq!(data["__type"]["kind"], "INTERFACE");
+        let members: Vec<&str> = data["__type"]["possibleTypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(members.contains(&"Person") && members.contains(&"Group"));
+
+        let field_names = |key: &str| -> Vec<String> {
+            data[key]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert!(field_names("specimen").iter().any(|f| f == "preparedBy"));
+        assert!(field_names("specimen").iter().any(|f| f == "depositedAt"));
+        assert!(field_names("ce").iter().any(|f| f == "collectedBy"));
+        assert!(field_names("det").iter().any(|f| f == "determinedBy"));
+    }
+
     #[tokio::test]
     async fn users_requires_admin() {
         let schema = schema_builder().finish();

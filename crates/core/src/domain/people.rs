@@ -37,3 +37,13 @@ pub struct Organization {
     pub name: String,
     pub country: Option<String>,
 }
+
+/// An actor on the `:Agent` umbrella — a [`Person`] or a [`Group`]. The graph
+/// links agents uniformly (`PREPARED_BY`, `COLLECTED_BY`, `DETERMINED_BY` all
+/// target `:Agent`); this enum carries the concrete type back to the GraphQL
+/// `Agent` interface so callers can read `displayName` without knowing which.
+#[derive(Clone, Debug)]
+pub enum Agent {
+    Person(Person),
+    Group(Group),
+}
