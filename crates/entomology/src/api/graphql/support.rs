@@ -27,6 +27,17 @@ pub fn decode_id(id: &ID, prefix: &str) -> Result<String> {
         .ok_or_else(|| coded_error(codes::NOT_FOUND, "not a valid id for this type"))
 }
 
+/// Decode an `Agent` global id — either a `person_` or a `group_` id — to its
+/// bare ULID. Agent edges target the `:Agent` umbrella, so a filter argument may
+/// carry either concrete prefix.
+pub fn decode_agent_id(id: &ID) -> Result<String> {
+    let s = id.as_str();
+    s.strip_prefix("person_")
+        .or_else(|| s.strip_prefix("group_"))
+        .map(str::to_owned)
+        .ok_or_else(|| coded_error(codes::NOT_FOUND, "not a valid Agent id"))
+}
+
 /// Decode a forward cursor (absolute offset) into the next start index.
 pub fn decode_offset(after: Option<&str>) -> Result<i64> {
     match after {
@@ -63,6 +74,15 @@ mod tests {
         assert_eq!(id.as_str(), "specimen_01ABC");
         assert_eq!(decode_id(&id, "specimen_").unwrap(), "01ABC");
         assert!(decode_id(&id, "locality_").is_err());
+    }
+
+    #[test]
+    fn agent_id_accepts_person_or_group() {
+        assert_eq!(decode_agent_id(&ID("person_01P".into())).unwrap(), "01P");
+        assert_eq!(decode_agent_id(&ID("group_01G".into())).unwrap(), "01G");
+        // An organization id is not an agent.
+        assert!(decode_agent_id(&ID("organization_01O".into())).is_err());
+        assert!(decode_agent_id(&ID("specimen_01S".into())).is_err());
     }
 
     #[test]

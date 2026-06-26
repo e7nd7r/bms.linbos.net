@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 
 use anyhow::{Context as _, Result};
+use bms_core::domain::people::{Agent, Organization};
 use bms_core::domain::taxon::{Species, TaxonRank, TaxonomicStatus};
+use bms_core::repositories::people::{agent_from_row, RETURN_AGENT_FIELDS};
 use neo4rs::{query, Graph, Row};
 
 use crate::domain::collection_event::CollectionEvent;
@@ -32,6 +34,12 @@ pub struct SpecimenQuery {
     /// Bare taxon ULID — specimens whose **current** determination is that
     /// taxon. The first-class replacement for `species { entomology { specimens } }`.
     pub in_taxon: Option<String>,
+    /// Bare agent ULID (a `:Person` or `:Group`) — specimens this agent
+    /// prepared (`PREPARED_BY`). Reverse access to the forward `preparedBy` edge.
+    pub prepared_by: Option<String>,
+    /// Bare organization ULID — specimens deposited at that institution
+    /// (`DEPOSITED_AT`). Reverse access to the forward `depositedAt` edge.
+    pub deposited_at: Option<String>,
 }
 
 pub struct SpecimenRepo<'a> {
@@ -70,7 +78,17 @@ impl<'a> SpecimenRepo<'a> {
                   -[:OF_TAXON]->(:Taxon {taxonId: $taxonId})",
             );
         }
+        if q.deposited_at.is_some() {
+            match_clause
+                .push_str(" MATCH (s)-[:DEPOSITED_AT]->(:Organization {orgId: $depositedAt})");
+        }
         let mut clauses = Vec::new();
+        if q.prepared_by.is_some() {
+            // Agent ULIDs are globally unique, so an id matches at most one of
+            // the person/group id properties.
+            match_clause.push_str(" MATCH (s)-[:PREPARED_BY]->(pa:Agent)");
+            clauses.push("(pa.personId = $preparedBy OR pa.groupId = $preparedBy)");
+        }
         if q.code_eq.is_some() {
             clauses.push("s.specimenCode = $code");
         }
@@ -91,6 +109,12 @@ impl<'a> SpecimenRepo<'a> {
         let mut q_built = query(&cypher).param("skip", offset).param("lim", limit + 1);
         if let Some(t) = &q.in_taxon {
             q_built = q_built.param("taxonId", t.as_str());
+        }
+        if let Some(a) = &q.prepared_by {
+            q_built = q_built.param("preparedBy", a.as_str());
+        }
+        if let Some(o) = &q.deposited_at {
+            q_built = q_built.param("depositedAt", o.as_str());
         }
         if let Some(c) = &q.code_eq {
             q_built = q_built.param("code", c.as_str());
@@ -125,6 +149,54 @@ impl<'a> SpecimenRepo<'a> {
         while let Some(row) = stream.next().await? {
             let specimen_id: String = row.get("specimenId")?;
             out.insert(specimen_id, row_to_collection_event(&row)?);
+        }
+        Ok(out)
+    }
+
+    /// Forward loader — each specimen's preparers (`PREPARED_BY` → `:Agent`),
+    /// grouped by `specimenId`. An agent is a `:Person` or `:Group`.
+    pub async fn prepared_by_by_specimen_ids(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, Vec<Agent>>> {
+        let cypher = format!(
+            "MATCH (s:Specimen)-[:PREPARED_BY]->(a:Agent) WHERE s.specimenId IN $ids \
+             RETURN s.specimenId AS sourceId, {RETURN_AGENT_FIELDS}"
+        );
+        let mut stream = self.graph.execute(query(&cypher).param("ids", ids)).await?;
+        let mut out: HashMap<String, Vec<Agent>> = HashMap::new();
+        while let Some(row) = stream.next().await? {
+            let source_id: String = row.get("sourceId")?;
+            out.entry(source_id)
+                .or_default()
+                .push(agent_from_row(&row)?);
+        }
+        Ok(out)
+    }
+
+    /// Forward loader — each specimen's depositing institution (`DEPOSITED_AT`
+    /// → `:Organization`), keyed by `specimenId` (a specimen is held at one).
+    pub async fn deposited_at_by_specimen_ids(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, Organization>> {
+        let cypher = "MATCH (s:Specimen)-[:DEPOSITED_AT]->(o:Organization) \
+             WHERE s.specimenId IN $ids \
+             RETURN s.specimenId AS specimenId, o.orgId AS orgId, \
+                    o.organizationCode AS organizationCode, o.name AS name, o.country AS country";
+        let mut stream = self.graph.execute(query(cypher).param("ids", ids)).await?;
+        let mut out = HashMap::new();
+        while let Some(row) = stream.next().await? {
+            let specimen_id: String = row.get("specimenId")?;
+            out.insert(
+                specimen_id,
+                Organization {
+                    org_id: row.get("orgId")?,
+                    organization_code: row.get("organizationCode")?,
+                    name: row.get("name")?,
+                    country: row.get("country")?,
+                },
+            );
         }
         Ok(out)
     }

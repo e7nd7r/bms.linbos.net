@@ -12,6 +12,7 @@ use neo4rs::Graph;
 
 use crate::domain::determination::Determination;
 use crate::domain::media::Image;
+use crate::domain::people::Agent;
 use crate::repositories::taxon::SpeciesRepo;
 
 /// Reverse loader — a taxon's images (`:Image-[:DEPICTED_IN]->:Taxon`).
@@ -48,6 +49,23 @@ impl Loader<String> for DeterminationsByTaxonIdLoader {
     }
 }
 
+/// Forward loader — a determination's determiner (`:Determination-[:DETERMINED_BY]->:Agent`).
+pub struct DeterminedByByDeterminationIdLoader {
+    graph: Graph,
+}
+
+impl Loader<String> for DeterminedByByDeterminationIdLoader {
+    type Value = Agent;
+    type Error = Arc<anyhow::Error>;
+
+    async fn load(&self, keys: &[String]) -> Result<HashMap<String, Self::Value>, Self::Error> {
+        SpeciesRepo::new(&self.graph)
+            .determiners_by_determination_ids(keys)
+            .await
+            .map_err(Arc::new)
+    }
+}
+
 /// Attach all `bms-core` loaders to a GraphQL request. Called by the app's
 /// GraphQL handler with the shared Neo4j pool, once per request.
 pub fn attach(request: Request, graph: &Graph) -> Request {
@@ -60,6 +78,12 @@ pub fn attach(request: Request, graph: &Graph) -> Request {
         ))
         .data(DataLoader::new(
             DeterminationsByTaxonIdLoader {
+                graph: graph.clone(),
+            },
+            tokio::spawn,
+        ))
+        .data(DataLoader::new(
+            DeterminedByByDeterminationIdLoader {
                 graph: graph.clone(),
             },
             tokio::spawn,

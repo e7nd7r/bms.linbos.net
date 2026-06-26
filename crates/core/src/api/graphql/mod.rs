@@ -6,6 +6,9 @@ pub mod people;
 pub mod species;
 pub mod user;
 
+/// The `Agent` interface (Person | Group); re-exported so subdiscipline crates
+/// can type their own agent edges (`Specimen.preparedBy`, `…collectedBy`).
+pub use people::Agent;
 pub use people::PeopleQuery;
 pub use species::SpeciesQuery;
 pub use user::{UserMutation, UserQuery};

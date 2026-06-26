@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use bms_core::domain::people::Agent;
+use bms_core::repositories::people::{agent_from_row, RETURN_AGENT_FIELDS};
 use neo4rs::{query, Graph, Row};
 
 use crate::domain::collection_event::CollectionEvent;
@@ -19,6 +21,9 @@ const RETURN_COLLECTION_EVENT: &str = "RETURN c.collectionId AS collectionId, \
 #[derive(Default)]
 pub struct CollectionEventQuery {
     pub code_eq: Option<String>,
+    /// Bare agent ULID (a `:Person` or `:Group`) — events this agent collected
+    /// (`COLLECTED_BY`). Reverse access to the forward `collectedBy` edge.
+    pub collected_by: Option<String>,
 }
 
 pub struct CollectionEventRepo<'a> {
@@ -51,19 +56,33 @@ impl<'a> CollectionEventRepo<'a> {
         limit: i64,
         offset: i64,
     ) -> Result<(Vec<CollectionEvent>, bool)> {
-        let where_clause = if q.code_eq.is_some() {
-            "WHERE c.collectionCode = $code"
+        let mut match_clause = String::from("MATCH (c:CollectionEvent)");
+        let mut clauses = Vec::new();
+        if q.collected_by.is_some() {
+            // Agent ULIDs are globally unique, so an id matches at most one of
+            // the person/group id properties.
+            match_clause.push_str(" MATCH (c)-[:COLLECTED_BY]->(ca:Agent)");
+            clauses.push("(ca.personId = $collectedBy OR ca.groupId = $collectedBy)");
+        }
+        if q.code_eq.is_some() {
+            clauses.push("c.collectionCode = $code");
+        }
+        let where_clause = if clauses.is_empty() {
+            String::new()
         } else {
-            ""
+            format!("WHERE {}", clauses.join(" AND "))
         };
         let cypher = format!(
-            "MATCH (c:CollectionEvent) {where_clause} \
+            "{match_clause} {where_clause} \
              WITH c ORDER BY c.collectionCode ASC, c.collectionId ASC SKIP $skip LIMIT $lim \
              {RETURN_COLLECTION_EVENT}"
         );
         let mut q_built = query(&cypher).param("skip", offset).param("lim", limit + 1);
         if let Some(c) = &q.code_eq {
             q_built = q_built.param("code", c.as_str());
+        }
+        if let Some(a) = &q.collected_by {
+            q_built = q_built.param("collectedBy", a.as_str());
         }
         let mut stream = self.graph.execute(q_built).await?;
         let mut events = Vec::new();
@@ -92,6 +111,27 @@ impl<'a> CollectionEventRepo<'a> {
         while let Some(row) = stream.next().await? {
             let collection_id: String = row.get("collectionId")?;
             out.insert(collection_id, row_to_locality(&row)?);
+        }
+        Ok(out)
+    }
+
+    /// Forward loader — each event's collectors (`COLLECTED_BY` → `:Agent`),
+    /// grouped by `collectionId`. An agent is a `:Person` or `:Group`.
+    pub async fn collected_by_by_collection_event_ids(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, Vec<Agent>>> {
+        let cypher = format!(
+            "MATCH (c:CollectionEvent)-[:COLLECTED_BY]->(a:Agent) WHERE c.collectionId IN $ids \
+             RETURN c.collectionId AS sourceId, {RETURN_AGENT_FIELDS}"
+        );
+        let mut stream = self.graph.execute(query(&cypher).param("ids", ids)).await?;
+        let mut out: HashMap<String, Vec<Agent>> = HashMap::new();
+        while let Some(row) = stream.next().await? {
+            let source_id: String = row.get("sourceId")?;
+            out.entry(source_id)
+                .or_default()
+                .push(agent_from_row(&row)?);
         }
         Ok(out)
     }
