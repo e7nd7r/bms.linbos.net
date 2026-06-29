@@ -17,8 +17,10 @@ use crate::domain::people::Agent;
 use crate::domain::taxon::{Species, TaxonRank, TaxonomicStatus};
 use crate::repositories::people::{agent_from_row, RETURN_AGENT_FIELDS};
 
-/// Projection shared by every `Species` read; bound to alias `t`.
-const RETURN_SPECIES: &str = "RETURN t.taxonId AS taxonId, t.taxonCode AS taxonCode, \
+/// Species projection fields, bound to alias `t`, without the `RETURN` keyword
+/// so sibling repositories can embed it in a join projection (e.g. the citation
+/// loader). [`row_to_species`] maps a row carrying these aliases.
+pub(crate) const SPECIES_FIELDS: &str = "t.taxonId AS taxonId, t.taxonCode AS taxonCode, \
      t.scientificName AS scientificName, t.canonicalName AS canonicalName, \
      t.nameAuthorship AS authorship, t.rank AS rank, t.status AS status";
 
@@ -45,7 +47,7 @@ impl<'a> SpeciesRepo<'a> {
 
     /// Fetch one species by its bare ULID. `None` if no `:Species` has it.
     pub async fn find_by_id(&self, taxon_id: &str) -> Result<Option<Species>> {
-        let cypher = format!("MATCH (t:Taxon:Species {{taxonId: $id}}) {RETURN_SPECIES}");
+        let cypher = format!("MATCH (t:Taxon:Species {{taxonId: $id}}) RETURN {SPECIES_FIELDS}");
         let mut stream = self
             .graph
             .execute(query(&cypher).param("id", taxon_id))
@@ -78,7 +80,7 @@ impl<'a> SpeciesRepo<'a> {
         let page_cypher = format!(
             "MATCH (t:Taxon:Species) {where_clause} \
              WITH t ORDER BY t.scientificName ASC, t.taxonId ASC SKIP $skip LIMIT $limit \
-             {RETURN_SPECIES}"
+             RETURN {SPECIES_FIELDS}"
         );
         let mut stream = self
             .graph
@@ -208,8 +210,9 @@ impl SpeciesQuery {
     }
 }
 
-/// Map a `RETURN_SPECIES` row to a [`Species`].
-fn row_to_species(row: &Row) -> Result<Species> {
+/// Map a row carrying the [`SPECIES_FIELDS`] aliases to a [`Species`]. Shared
+/// with sibling repos (the citation loader).
+pub(crate) fn row_to_species(row: &Row) -> Result<Species> {
     let rank_s: String = row.get("rank")?;
     let status_s: String = row.get("status")?;
     Ok(Species {

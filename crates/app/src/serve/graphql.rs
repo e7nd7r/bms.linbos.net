@@ -212,6 +212,37 @@ mod tests {
         assert!(field_names("det").iter().any(|f| f == "determinedBy"));
     }
 
+    /// The `Reference` type is registered with its `cites` nested edge, and the
+    /// root `reference`/`referenceList` queries are merged in. DB-free.
+    #[tokio::test]
+    async fn reference_surface_is_wired() {
+        let schema = schema_builder().finish();
+        let res = schema
+            .execute(
+                "{ ref: __type(name: \"Reference\") { fields { name } } \
+                   root: __type(name: \"Query\") { fields { name } } }",
+            )
+            .await;
+        assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+
+        let ref_fields: Vec<&str> = data["ref"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert!(ref_fields.contains(&"title") && ref_fields.contains(&"cites"));
+
+        let root_fields: Vec<&str> = data["root"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert!(root_fields.contains(&"reference") && root_fields.contains(&"referenceList"));
+    }
+
     #[tokio::test]
     async fn users_requires_admin() {
         let schema = schema_builder().finish();

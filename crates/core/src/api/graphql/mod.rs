@@ -3,6 +3,7 @@
 
 pub mod loaders;
 pub mod people;
+pub mod reference;
 pub mod species;
 pub mod user;
 
@@ -10,6 +11,7 @@ pub mod user;
 /// can type their own agent edges (`Specimen.preparedBy`, `…collectedBy`).
 pub use people::Agent;
 pub use people::PeopleQuery;
+pub use reference::ReferenceQuery;
 pub use species::SpeciesQuery;
 pub use user::{UserMutation, UserQuery};
 
