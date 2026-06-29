@@ -3,5 +3,6 @@
 //! graph rows and domain types.
 
 pub mod people;
+pub mod reference;
 pub mod taxon;
 pub mod user;

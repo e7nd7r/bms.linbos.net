@@ -6,5 +6,6 @@
 pub mod determination;
 pub mod media;
 pub mod people;
+pub mod reference;
 pub mod taxon;
 pub mod user;
