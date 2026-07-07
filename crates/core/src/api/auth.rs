@@ -17,6 +17,9 @@ pub mod codes {
     pub const USER_DISABLED: &str = "USER_DISABLED";
     pub const SELF_DEMOTION_FORBIDDEN: &str = "SELF_DEMOTION_FORBIDDEN";
     pub const NOT_FOUND: &str = "NOT_FOUND";
+    // Mutation codes (DES-004 §6 waterfall).
+    pub const IDEMPOTENCY_CONFLICT: &str = "IDEMPOTENCY_CONFLICT";
+    pub const CANNOT_MERGE_SELF: &str = "CANNOT_MERGE_SELF";
     // Local-provider codes (DES-007 §Error codes).
     pub const INVALID_CREDENTIALS: &str = "INVALID_CREDENTIALS";
     pub const PASSWORD_TOO_WEAK: &str = "PASSWORD_TOO_WEAK";

@@ -11,7 +11,7 @@ pub mod rest;
 
 use async_graphql::MergedObject;
 
-use graphql::{PeopleQuery, ReferenceQuery, SpeciesQuery, UserMutation, UserQuery};
+use graphql::{PeopleMutation, PeopleQuery, ReferenceQuery, SpeciesQuery, UserMutation, UserQuery};
 
 /// Attach `bms-core`'s request-scoped DataLoaders to a GraphQL request
 /// (DES-004 §8). The app's GraphQL handler calls this once per request.
@@ -24,4 +24,4 @@ pub struct CoreQuery(UserQuery, SpeciesQuery, PeopleQuery, ReferenceQuery);
 
 /// `bms-core`'s root-`Mutation` contribution.
 #[derive(MergedObject, Default)]
-pub struct CoreMutation(UserMutation);
+pub struct CoreMutation(UserMutation, PeopleMutation);

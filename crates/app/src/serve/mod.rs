@@ -23,6 +23,7 @@ use bms_core::auth::local::LocalProvider;
 use bms_core::auth::password;
 use bms_core::auth::registry::ProviderRegistry;
 use bms_core::auth::workos::{WorkOsProvider, WorkOsSettings};
+use bms_core::repositories::idempotency::IdempotencyRepo;
 use bms_core::repositories::user::UserRepo;
 use neo4rs::Graph;
 use tokio::net::TcpListener;
@@ -50,6 +51,11 @@ pub async fn run() -> Result<()> {
         .ensure_constraints()
         .await
         .context("ensuring :User constraints")?;
+    // The idempotency-key uniqueness constraint backstops safe mutation retries
+    // (DES-004 §7); ensured here so a fresh DB is self-sufficient.
+    IdempotencyRepo::ensure_constraints(&graph)
+        .await
+        .context("ensuring :IdempotencyKey constraint")?;
 
     // Local session signing key — loaded from (or generated at) the configured
     // path, published as JWKS so the local provider verifies its own tokens
