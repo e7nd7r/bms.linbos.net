@@ -2,6 +2,7 @@
 //! `domain` trait abstractions by consuming [`crate::infra`]. Maps between
 //! graph rows and domain types.
 
+pub mod idempotency;
 pub mod people;
 pub mod reference;
 pub mod taxon;

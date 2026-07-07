@@ -256,4 +256,58 @@ mod tests {
             Some(&async_graphql::Value::from("FORBIDDEN"))
         );
     }
+
+    /// The `mergeOrganizations` mutation + its result type are wired into the
+    /// root `Mutation`. DB-free introspection.
+    #[tokio::test]
+    async fn merge_organizations_is_wired() {
+        let schema = schema_builder().finish();
+        let res = schema
+            .execute(
+                "{ mut: __type(name: \"Mutation\") { fields { name } } \
+                   result: __type(name: \"MergeOrganizationsResult\") { fields { name } } }",
+            )
+            .await;
+        assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+
+        let mut_fields: Vec<&str> = data["mut"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert!(mut_fields.contains(&"mergeOrganizations"));
+
+        let result_fields: Vec<&str> = data["result"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert!(result_fields.contains(&"organization"));
+        assert!(result_fields.contains(&"repointedEdges"));
+    }
+
+    /// The merge is EDITOR-gated: guards run before the resolver, so a VIEWER is
+    /// refused with FORBIDDEN without touching the DB.
+    #[tokio::test]
+    async fn merge_organizations_requires_editor() {
+        let schema = schema_builder().finish();
+        let res = schema
+            .execute(
+                Request::new(
+                    "mutation { mergeOrganizations(input: { \
+                       survivorId: \"organization_a\", duplicateId: \"organization_b\" }) \
+                       { repointedEdges } }",
+                )
+                .data(auth(Role::Viewer)),
+            )
+            .await;
+        let ext = res.errors[0].extensions.as_ref().unwrap();
+        assert_eq!(
+            ext.get("code"),
+            Some(&async_graphql::Value::from("FORBIDDEN"))
+        );
+    }
 }

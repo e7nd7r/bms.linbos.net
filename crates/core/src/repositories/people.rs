@@ -2,8 +2,8 @@
 //! filtered/paginated list per entity. Small curator-facing sets, so each list
 //! returns a `total` count (DES-004 §3), ordered by the researcher code.
 
-use anyhow::Result;
-use neo4rs::{query, Graph, Query, Row};
+use anyhow::{Context as _, Result};
+use neo4rs::{query, Graph, Query, Row, Txn};
 
 use crate::domain::people::{Agent, Group, Organization, Person};
 
@@ -314,6 +314,105 @@ impl<'a> OrganizationRepo<'a> {
             orgs.push(row_to_org(&row)?);
         }
         Ok((orgs, total))
+    }
+}
+
+/// Outcome of an organisation merge (curator-confirmed dedup). Distinguishes the
+/// two "missing node" cases so the resolver can report a precise `NOT_FOUND`.
+pub enum MergeResult {
+    /// Merge applied: `survivor` post-merge + how many incoming edges moved.
+    Merged {
+        survivor: Organization,
+        repointed: i64,
+    },
+    /// No `:Organization` with the survivor id.
+    SurvivorMissing,
+    /// No `:Organization` with the duplicate id.
+    DuplicateMissing,
+}
+
+impl OrganizationRepo<'_> {
+    /// Merge `duplicate_id` into `survivor_id` within an open transaction: move
+    /// every incoming edge off the duplicate onto the survivor (preserving
+    /// relationship type and properties), stamp the survivor's audit fields, then
+    /// delete the duplicate. Runs on the caller's [`Txn`] so it commits or rolls
+    /// back atomically (DES-004 §7).
+    ///
+    /// The re-point is type-agnostic (`$(type(r))` dynamic relationship type), so
+    /// `bms-core` merges organisations without knowing which subdiscipline owns a
+    /// given incoming edge (e.g. entomology's `DEPOSITED_AT`).
+    pub async fn merge(
+        txn: &mut Txn,
+        survivor_id: &str,
+        duplicate_id: &str,
+        caller: &str,
+    ) -> Result<MergeResult> {
+        // Both endpoints must exist; the merge itself uses non-optional MATCHes,
+        // so check first to tell the two missing cases apart.
+        let mut existence = txn
+            .execute(
+                query(
+                    "OPTIONAL MATCH (s:Organization {orgId: $s}) \
+                     OPTIONAL MATCH (d:Organization {orgId: $d}) \
+                     RETURN s IS NOT NULL AS sExists, d IS NOT NULL AS dExists",
+                )
+                .param("s", survivor_id)
+                .param("d", duplicate_id),
+            )
+            .await?;
+        let row = existence
+            .next(txn.handle())
+            .await?
+            .context("existence probe returned no row")?;
+        if !row.get::<bool>("sExists")? {
+            return Ok(MergeResult::SurvivorMissing);
+        }
+        if !row.get::<bool>("dExists")? {
+            return Ok(MergeResult::DuplicateMissing);
+        }
+
+        // Re-point incoming edges (aggregating inside the subquery so the zero-edge
+        // case still yields one row and the duplicate is still deleted), stamp the
+        // survivor, drop the duplicate.
+        let mut stream = txn
+            .execute(
+                query(
+                    "MATCH (survivor:Organization {orgId: $s}) \
+                     MATCH (dup:Organization {orgId: $d}) \
+                     CALL { \
+                       WITH survivor, dup \
+                       OPTIONAL MATCH (n)-[r]->(dup) \
+                       WITH survivor, n, r WHERE r IS NOT NULL \
+                       CREATE (n)-[r2:$(type(r))]->(survivor) SET r2 = properties(r) \
+                       DELETE r \
+                       RETURN count(r2) AS moved \
+                     } \
+                     WITH survivor, dup, moved \
+                     SET survivor.updatedBy = $by, survivor.updatedAt = datetime() \
+                     WITH survivor, dup, moved \
+                     DETACH DELETE dup \
+                     RETURN moved, survivor.orgId AS orgId, \
+                            survivor.organizationCode AS organizationCode, \
+                            survivor.name AS name, survivor.country AS country",
+                )
+                .param("s", survivor_id)
+                .param("d", duplicate_id)
+                .param("by", caller),
+            )
+            .await?;
+        let row = stream
+            .next(txn.handle())
+            .await?
+            .context("merge returned no row")?;
+        Ok(MergeResult::Merged {
+            survivor: Organization {
+                org_id: row.get("orgId")?,
+                organization_code: row.get("organizationCode")?,
+                name: row.get("name")?,
+                country: row.get("country")?,
+            },
+            repointed: row.get("moved")?,
+        })
     }
 }
 

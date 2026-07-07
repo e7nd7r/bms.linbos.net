@@ -11,13 +11,15 @@ use async_graphql::{
     Context, InputObject, Interface, Object, OutputType, Result, SimpleObject, ID,
 };
 use neo4rs::Graph;
+use serde::{Deserialize, Serialize};
 
 use super::StringFilter;
-use crate::api::auth::{authenticated, coded_error, codes};
+use crate::api::auth::{authenticated, coded_error, codes, editor, AuthContext};
 use crate::domain::people::{Agent as DomainAgent, Group, Organization, Person};
+use crate::repositories::idempotency::IdempotencyRepo;
 use crate::repositories::people::{
-    GroupQuery as GroupRepoQuery, GroupRepo, OrganizationQuery as OrgRepoQuery, OrganizationRepo,
-    PersonQuery as PersonRepoQuery, PersonRepo,
+    GroupQuery as GroupRepoQuery, GroupRepo, MergeResult, OrganizationQuery as OrgRepoQuery,
+    OrganizationRepo, PersonQuery as PersonRepoQuery, PersonRepo,
 };
 
 const PERSON_PREFIX: &str = "person_";
@@ -256,11 +258,159 @@ impl PeopleQuery {
     }
 }
 
+// --- mutation --------------------------------------------------------------
+
+/// Input for `mergeOrganizations`. The curator has already confirmed the two
+/// records are the same institution and picked which one survives.
+#[derive(InputObject)]
+pub struct MergeOrganizationsInput {
+    /// `organization_<ulid>` to keep (its properties are authoritative).
+    pub survivor_id: ID,
+    /// `organization_<ulid>` to merge away (deleted; its edges move to survivor).
+    pub duplicate_id: ID,
+    /// Optional client key making a retry safe (DES-004 §7). The same key with
+    /// the same pair replays the original result; with a different pair it is an
+    /// `IDEMPOTENCY_CONFLICT`.
+    pub idempotency_key: Option<String>,
+}
+
+/// Result of `mergeOrganizations`: the surviving organisation and how many
+/// incoming edges were re-pointed onto it.
+#[derive(SimpleObject)]
+pub struct MergeOrganizationsResult {
+    pub organization: OrganizationObject,
+    pub repointed_edges: i32,
+}
+
+/// The idempotency-replay payload stored for a completed merge.
+#[derive(Serialize, Deserialize)]
+struct StoredMerge {
+    survivor_id: String,
+    repointed: i64,
+}
+
+/// People/organisation mutations. Merged into the root `Mutation`.
+#[derive(Default)]
+pub struct PeopleMutation;
+
+#[Object]
+impl PeopleMutation {
+    /// Merge a duplicate organisation into a survivor (EDITOR+). Re-points every
+    /// incoming edge onto the survivor, stamps its audit fields, and deletes the
+    /// duplicate — all in one transaction. Idempotent when an `idempotencyKey` is
+    /// supplied (DES-004 §7).
+    #[graphql(guard = "editor()")]
+    async fn merge_organizations(
+        &self,
+        ctx: &Context<'_>,
+        input: MergeOrganizationsInput,
+    ) -> Result<MergeOrganizationsResult> {
+        let auth = caller(ctx)?;
+        let survivor_id = decode_id(&input.survivor_id, ORG_PREFIX)?;
+        let duplicate_id = decode_id(&input.duplicate_id, ORG_PREFIX)?;
+        if survivor_id == duplicate_id {
+            return Err(coded_error(
+                codes::CANNOT_MERGE_SELF,
+                "survivor and duplicate are the same organisation",
+            ));
+        }
+        // Payload signature — the merge is identified by its (survivor, duplicate)
+        // pair, so a same-key retry with a different pair is a conflict.
+        let request_sig = format!("{survivor_id}|{duplicate_id}");
+
+        let g = graph(ctx)?;
+        let mut txn = g.start_txn().await.map_err(|e| internal(e.into()))?;
+
+        // Retry path: a recorded key replays its stored result (matching payload)
+        // or conflicts (different payload).
+        if let Some(key) = input.idempotency_key.as_deref() {
+            if let Some(stored) = IdempotencyRepo::lookup(&mut txn, key)
+                .await
+                .map_err(internal)?
+            {
+                txn.rollback().await.ok();
+                if stored.request_sig != request_sig {
+                    return Err(coded_error(
+                        codes::IDEMPOTENCY_CONFLICT,
+                        "idempotency key was already used for a different merge",
+                    ));
+                }
+                let replay: StoredMerge =
+                    serde_json::from_str(&stored.result_json).map_err(|e| internal(e.into()))?;
+                let survivor = OrganizationRepo::new(g)
+                    .find_by_id(&replay.survivor_id)
+                    .await
+                    .map_err(internal)?
+                    .ok_or_else(|| {
+                        coded_error(codes::NOT_FOUND, "merged organisation no longer exists")
+                    })?;
+                return Ok(MergeOrganizationsResult {
+                    organization: survivor.into(),
+                    repointed_edges: replay.repointed as i32,
+                });
+            }
+        }
+
+        let (survivor, repointed) =
+            match OrganizationRepo::merge(&mut txn, &survivor_id, &duplicate_id, &auth.user_id)
+                .await
+            {
+                Ok(MergeResult::Merged {
+                    survivor,
+                    repointed,
+                }) => (survivor, repointed),
+                Ok(MergeResult::SurvivorMissing) => {
+                    txn.rollback().await.ok();
+                    return Err(coded_error(
+                        codes::NOT_FOUND,
+                        "survivor organisation not found",
+                    ));
+                }
+                Ok(MergeResult::DuplicateMissing) => {
+                    txn.rollback().await.ok();
+                    return Err(coded_error(
+                        codes::NOT_FOUND,
+                        "duplicate organisation not found",
+                    ));
+                }
+                Err(e) => {
+                    txn.rollback().await.ok();
+                    return Err(internal(e));
+                }
+            };
+
+        // Record the key in the same transaction so it commits atomically with
+        // the merge (a rolled-back merge leaves no key and is retried cleanly).
+        if let Some(key) = input.idempotency_key.as_deref() {
+            let json = serde_json::to_string(&StoredMerge {
+                survivor_id: survivor.org_id.clone(),
+                repointed,
+            })
+            .map_err(|e| internal(e.into()))?;
+            IdempotencyRepo::record(&mut txn, key, &request_sig, &json, &auth.user_id)
+                .await
+                .map_err(internal)?;
+        }
+
+        txn.commit().await.map_err(|e| internal(e.into()))?;
+        Ok(MergeOrganizationsResult {
+            organization: survivor.into(),
+            repointed_edges: repointed as i32,
+        })
+    }
+}
+
 // --- helpers ---------------------------------------------------------------
 
 fn graph<'a>(ctx: &Context<'a>) -> Result<&'a Graph> {
     ctx.data::<Graph>()
         .map_err(|_| coded_error("INTERNAL", "database unavailable"))
+}
+
+/// Require an authenticated caller, returning their [`AuthContext`].
+fn caller<'a>(ctx: &Context<'a>) -> Result<&'a AuthContext> {
+    ctx.data_opt::<AuthContext>()
+        .ok_or_else(|| coded_error(codes::UNAUTHORIZED, "authentication required"))
 }
 
 fn decode_id(id: &ID, prefix: &str) -> Result<String> {
@@ -322,6 +472,20 @@ mod tests {
         assert_eq!(p.id.as_str(), "person_01P");
         assert_eq!(decode_id(&p.id, PERSON_PREFIX).unwrap(), "01P");
         assert!(decode_id(&p.id, ORG_PREFIX).is_err());
+    }
+
+    #[test]
+    fn stored_merge_round_trips() {
+        // The idempotency replay payload must survive JSON so a retry returns the
+        // original result verbatim.
+        let json = serde_json::to_string(&StoredMerge {
+            survivor_id: "01SURV".into(),
+            repointed: 42,
+        })
+        .unwrap();
+        let back: StoredMerge = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.survivor_id, "01SURV");
+        assert_eq!(back.repointed, 42);
     }
 
     #[test]
