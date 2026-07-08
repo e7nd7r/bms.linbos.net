@@ -26,6 +26,8 @@ pub struct ServeConfig {
     pub otel: OtelConfig,
     /// Authentication (DES-007).
     pub auth: AuthConfig,
+    /// Media object storage + serving (DES-008).
+    pub media: MediaConfig,
 }
 
 /// Authentication configuration (DES-007 §Local-provider configuration +
@@ -99,6 +101,31 @@ pub struct Neo4jConfig {
     pub password: String,
 }
 
+/// S3-compatible media storage (MinIO in dev, AWS S3 in prod) — DES-008 storage
+/// layout + presigned serving. Env names mirror the ETL's (`S3_*`) so the API
+/// and migration share one bucket configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaConfig {
+    /// `S3_BUCKET`, default `bms-media`.
+    pub bucket: String,
+    /// `S3_ENDPOINT`, default `http://127.0.0.1:9000` (MinIO).
+    pub endpoint: String,
+    /// `S3_REGION`, default `us-east-1` (MinIO ignores it; AWS needs it).
+    pub region: String,
+    /// `S3_ACCESS_KEY`.
+    pub access_key: String,
+    /// `S3_SECRET_KEY`.
+    pub secret_key: String,
+    /// `BMS_MEDIA_PATH_STYLE`, default `true` — path-style addressing, required
+    /// by MinIO; AWS accepts it too.
+    pub path_style: bool,
+    /// `BMS_MEDIA_PRESIGN_TTL_SECONDS`, default `3600` — presigned-URL lifetime.
+    pub presign_ttl_seconds: u32,
+    /// `BMS_MEDIA_MAX_UPLOAD_BYTES`, default 25 MiB — per-file image upload cap
+    /// (DES-008 §Upload semantics).
+    pub max_upload_bytes: u64,
+}
+
 /// OpenTelemetry + Prometheus configuration (DES-004 §9 "Configuration" table).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OtelConfig {
@@ -153,6 +180,16 @@ impl Default for ServeConfig {
                 workos: WorkOsAuthConfig::default(),
                 jwks_cache_ttl_seconds: 3600,
             },
+            media: MediaConfig {
+                bucket: "bms-media".to_string(),
+                endpoint: "http://127.0.0.1:9000".to_string(),
+                region: "us-east-1".to_string(),
+                access_key: "minio".to_string(),
+                secret_key: "miniopassword".to_string(),
+                path_style: true,
+                presign_ttl_seconds: 3600,
+                max_upload_bytes: 25 * 1024 * 1024,
+            },
         }
     }
 }
@@ -165,6 +202,14 @@ const ENV_KEYS: &[(&str, &str)] = &[
     ("NEO4J_URI", "neo4j.uri"),
     ("NEO4J_USER", "neo4j.user"),
     ("NEO4J_PASSWORD", "neo4j.password"),
+    ("S3_BUCKET", "media.bucket"),
+    ("S3_ENDPOINT", "media.endpoint"),
+    ("S3_REGION", "media.region"),
+    ("S3_ACCESS_KEY", "media.access_key"),
+    ("S3_SECRET_KEY", "media.secret_key"),
+    ("BMS_MEDIA_PATH_STYLE", "media.path_style"),
+    ("BMS_MEDIA_PRESIGN_TTL_SECONDS", "media.presign_ttl_seconds"),
+    ("BMS_MEDIA_MAX_UPLOAD_BYTES", "media.max_upload_bytes"),
     ("OTEL_SDK_DISABLED", "otel.sdk_disabled"),
     ("OTEL_SERVICE_NAME", "otel.service_name"),
     ("OTEL_SERVICE_VERSION", "otel.service_version"),

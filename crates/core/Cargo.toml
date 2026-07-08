@@ -39,5 +39,11 @@ serde_json.workspace = true
 # WorkOS federation provider (EPIC002-F2-03) — JWKS fetch over HTTPS.
 reqwest.workspace = true
 
+# Media serving (EPIC002-F4, DES-008) — S3/MinIO CloudProvider (presign + byte
+# put/get), on-demand image renditions, upload content-type sniffing.
+rust-s3.workspace = true
+image.workspace = true
+infer.workspace = true
+
 [lints]
 workspace = true

@@ -1,4 +1,6 @@
-//! Actions — application/use-case services that compose `repositories` and
-//! enforce cross-entity invariants. The API layer calls into here.
+//! Actions — application/use-case services that compose `repositories` +
+//! `infra` and enforce cross-entity invariants. The API layer calls into here.
 //!
-//! Empty in Phase A.
+//! [`media`] is the first: image upload + on-demand renditions (DES-008).
+
+pub mod media;

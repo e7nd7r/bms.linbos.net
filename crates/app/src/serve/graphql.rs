@@ -8,9 +8,12 @@
 //! is role-guarded in its owning crate. The Neo4j pool is injected as schema
 //! data; `bms-core` resolvers read it via `ctx.data::<Graph>()`.
 
+use std::sync::Arc;
+
 use async_graphql::{EmptySubscription, MergedObject, Object, Schema, SchemaBuilder, SimpleObject};
 use bms_core::api::auth::Public;
 use bms_core::api::{CoreMutation, CoreQuery};
+use bms_core::infra::CloudProvider;
 use bms_entomology::api::EntomologyQuery;
 use chrono::{DateTime, Utc};
 use neo4rs::Graph;
@@ -36,9 +39,10 @@ pub fn schema_builder() -> SchemaBuilder<Query, Mutation, EmptySubscription> {
     Schema::build(Query::default(), Mutation::default(), EmptySubscription)
 }
 
-/// Build the root schema with the Neo4j pool injected as resolver data.
-pub fn build_schema(graph: Graph) -> BmsSchema {
-    schema_builder().data(graph).finish()
+/// Build the root schema with the Neo4j pool + media `CloudProvider` injected as
+/// resolver data (the media `url`/`derived` resolvers read the provider).
+pub fn build_schema(graph: Graph, cloud: Arc<CloudProvider>) -> BmsSchema {
+    schema_builder().data(graph).data(cloud).finish()
 }
 
 /// App-local query fragment holding the public `capabilities` field.
@@ -287,6 +291,57 @@ mod tests {
             .collect();
         assert!(result_fields.contains(&"organization"));
         assert!(result_fields.contains(&"repointedEdges"));
+    }
+
+    /// The polymorphic media surface is wired: `Media` is an INTERFACE with
+    /// `ImageMedia` as a possible type, `ImageMedia` exposes the image-specific
+    /// fields, and the root `media(id)` query is merged in. DB-free.
+    #[tokio::test]
+    async fn media_surface_is_wired() {
+        let schema = schema_builder().finish();
+        let res = schema
+            .execute(
+                "{ media: __type(name: \"Media\") { kind possibleTypes { name } } \
+                   img: __type(name: \"ImageMedia\") { interfaces { name } fields { name } } \
+                   root: __type(name: \"Query\") { fields { name } } }",
+            )
+            .await;
+        assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+
+        assert_eq!(data["media"]["kind"], "INTERFACE");
+        let possible: Vec<&str> = data["media"]["possibleTypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(possible.contains(&"ImageMedia"));
+
+        let img_ifaces: Vec<&str> = data["img"]["interfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(img_ifaces.contains(&"Media"));
+        let img_fields: Vec<&str> = data["img"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        for f in ["url", "derived", "width", "height", "mediaType"] {
+            assert!(img_fields.contains(&f), "ImageMedia missing {f}");
+        }
+
+        let root_fields: Vec<&str> = data["root"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert!(root_fields.contains(&"media"));
     }
 
     /// The merge is EDITOR-gated: guards run before the resolver, so a VIEWER is

@@ -22,15 +22,15 @@ use neo4rs::Graph;
 use super::loaders::{
     DeterminationsByTaxonIdLoader, DeterminedByByDeterminationIdLoader, ImagesByTaxonIdLoader,
 };
+use super::media::ImageMedia;
 use super::people::Agent;
 use crate::api::auth::{authenticated, coded_error, codes};
 use crate::domain::determination::Determination;
-use crate::domain::media::Image;
+use crate::domain::media::MediaType;
 use crate::domain::taxon::{Species, TaxonRank, TaxonomicStatus};
 use crate::repositories::taxon::{SpeciesQuery as SpeciesRepoQuery, SpeciesRepo};
 
 const SPECIES_PREFIX: &str = "species_";
-const IMAGE_PREFIX: &str = "image_";
 const DETERMINATION_PREFIX: &str = "determination_";
 
 const DEFAULT_PAGE: i32 = 20;
@@ -82,15 +82,21 @@ impl SpeciesObject {
         ctx: &Context<'_>,
         first: Option<i32>,
         after: Option<String>,
-    ) -> Result<Connection<String, ImageObject, EmptyFields, EmptyFields>> {
+    ) -> Result<Connection<String, ImageMedia, EmptyFields, EmptyFields>> {
         let loader = ctx.data_unchecked::<DataLoader<ImagesByTaxonIdLoader>>();
-        let images = loader
+        let media = loader
             .load_one(self.taxon_id.clone())
             .await
             .map_err(loader_err)?
             .unwrap_or_default();
+        // `images` is image-specific; other depicting media (video, 3D) would be
+        // reached via a future polymorphic `depictedIn` edge.
         paginate(
-            images.into_iter().map(ImageObject::from).collect(),
+            media
+                .into_iter()
+                .filter(|m| m.media_type == MediaType::Image)
+                .map(ImageMedia::from)
+                .collect(),
             first,
             after,
             DEFAULT_IMAGE_PAGE,
@@ -116,27 +122,6 @@ impl SpeciesObject {
             after,
             DEFAULT_PAGE,
         )
-    }
-}
-
-/// An image depicting a taxon. `url(size)` (presigned) lands with media (F4).
-#[derive(SimpleObject)]
-#[graphql(name = "Image")]
-pub struct ImageObject {
-    pub id: ID,
-    pub mime: Option<String>,
-    pub bytes: Option<i64>,
-    pub notes: Option<String>,
-}
-
-impl From<Image> for ImageObject {
-    fn from(i: Image) -> Self {
-        Self {
-            id: ID(format!("{IMAGE_PREFIX}{}", i.media_id)),
-            mime: i.mime,
-            bytes: i.bytes,
-            notes: i.notes,
-        }
     }
 }
 

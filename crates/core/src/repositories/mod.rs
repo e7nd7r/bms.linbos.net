@@ -3,6 +3,7 @@
 //! graph rows and domain types.
 
 pub mod idempotency;
+pub mod media;
 pub mod people;
 pub mod reference;
 pub mod taxon;

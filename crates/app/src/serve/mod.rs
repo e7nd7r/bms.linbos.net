@@ -8,6 +8,7 @@
 mod config;
 mod graphql;
 mod http;
+mod media;
 mod observability;
 mod state;
 
@@ -23,6 +24,7 @@ use bms_core::auth::local::LocalProvider;
 use bms_core::auth::password;
 use bms_core::auth::registry::ProviderRegistry;
 use bms_core::auth::workos::{WorkOsProvider, WorkOsSettings};
+use bms_core::infra::{CloudProvider, MediaStorageConfig};
 use bms_core::repositories::idempotency::IdempotencyRepo;
 use bms_core::repositories::user::UserRepo;
 use neo4rs::Graph;
@@ -89,14 +91,31 @@ pub async fn run() -> Result<()> {
         graph.clone(),
     ));
 
+    // Media object storage (DES-008) — one provider shared by the GraphQL media
+    // resolvers (presigned URLs) and the REST upload/serve handlers.
+    let cloud = Arc::new(
+        CloudProvider::new(&MediaStorageConfig {
+            bucket: cfg.media.bucket.clone(),
+            endpoint: cfg.media.endpoint.clone(),
+            region: cfg.media.region.clone(),
+            access_key: cfg.media.access_key.clone(),
+            secret_key: cfg.media.secret_key.clone(),
+            path_style: cfg.media.path_style,
+            presign_ttl_seconds: cfg.media.presign_ttl_seconds,
+        })
+        .context("initialising media storage provider")?,
+    );
+
     let state = AppState {
-        schema: graphql::build_schema(graph.clone()),
+        schema: graphql::build_schema(graph.clone(), Arc::clone(&cloud)),
         graph,
         authenticator,
         registry,
         session_keys,
         token_ttl: cfg.auth.local.token_ttl(),
         prometheus: telemetry.prometheus.clone(),
+        cloud,
+        media_max_upload_bytes: cfg.media.max_upload_bytes,
     };
 
     let listener = TcpListener::bind(&cfg.http_addr)
