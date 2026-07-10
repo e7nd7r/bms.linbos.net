@@ -13,7 +13,7 @@
 
 use async_graphql::http::GraphiQLSource;
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -35,6 +35,7 @@ use tower_http::request_id::{
 use tower_http::trace::TraceLayer;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+use super::media;
 use super::state::AppState;
 
 /// Build the application router with its middleware stack.
@@ -49,10 +50,30 @@ pub fn router(state: AppState) -> Router {
             authenticate,
         ));
 
+    // Image uploads run large; raise the body cap from axum's 2 MiB default to
+    // the configured media limit (+ multipart overhead). Applied only to the
+    // upload route so other endpoints keep the tight default.
+    let upload_body_limit = state.media_max_upload_bytes.saturating_add(1 << 20) as usize;
+
     Router::new()
         .route("/graphql", post(graphql_handler).get(graphiql))
         .route("/v1/auth/login", post(login))
         .route("/v1/auth/local/jwks", get(local_jwks))
+        // Media byte-serving (VIEWER+) + upload (EDITOR+) — DES-008.
+        .route(
+            "/v1/media/{media_id}",
+            get(media::serve_original).route_layer(axum::middleware::from_fn(require_viewer)),
+        )
+        .route(
+            "/v1/media/{media_id}/{size}",
+            get(media::serve_rendition).route_layer(axum::middleware::from_fn(require_viewer)),
+        )
+        .route(
+            "/v1/media",
+            post(media::upload)
+                .layer(DefaultBodyLimit::max(upload_body_limit))
+                .route_layer(axum::middleware::from_fn(require_editor)),
+        )
         .route("/health", get(health))
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
@@ -293,12 +314,18 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
     next.run(req).await
 }
 
-/// REST role guard for `EDITOR`+ routes (DES-007 §Enforcement). Apply with
-/// `route_layer(axum::middleware::from_fn(require_editor))`.
-///
-/// Not mounted in F2-01 — no writable REST routes exist yet — but wired and
-/// tested so F2-02 (password routes) / F4 (media upload) can drop it in.
-#[allow(dead_code)]
+/// REST role guard for `VIEWER`+ routes (DES-007 §Enforcement). Guards media
+/// byte-serving (`GET /v1/media/...`).
+async fn require_viewer(
+    auth: Option<Extension<AuthContext>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    enforce_role(Role::Viewer, auth, req, next).await
+}
+
+/// REST role guard for `EDITOR`+ routes (DES-007 §Enforcement). Guards media
+/// upload (`POST /v1/media`).
 async fn require_editor(
     auth: Option<Extension<AuthContext>>,
     req: Request,
@@ -325,8 +352,9 @@ async fn enforce_role(
     }
 }
 
-/// RFC 7807 `application/problem+json` response for a REST authorization refusal.
-fn problem(status: u16, code: &str) -> Response {
+/// RFC 7807 `application/problem+json` response for a REST failure (auth
+/// refusal, media errors, …). Shared with the media handlers.
+pub(crate) fn problem(status: u16, code: &str) -> Response {
     let body = serde_json::json!({
         "type": "about:blank",
         "title": code,

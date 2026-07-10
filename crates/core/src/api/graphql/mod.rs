@@ -2,11 +2,15 @@
 //! per DES-001. The `app` crate merges these fragments into the root schema.
 
 pub mod loaders;
+pub mod media;
 pub mod people;
 pub mod reference;
 pub mod species;
 pub mod user;
 
+/// The `Media` interface + `ImageMedia` concrete type + the `media(id)` browse
+/// query (DES-008); re-exported for `CoreQuery` and the app's media surfaces.
+pub use media::{ImageMedia, Media, MediaQuery};
 /// The `Agent` interface (Person | Group); re-exported so subdiscipline crates
 /// can type their own agent edges (`Specimen.preparedBy`, `…collectedBy`).
 pub use people::Agent;

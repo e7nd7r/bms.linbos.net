@@ -12,7 +12,6 @@ use anyhow::{Context as _, Result};
 use neo4rs::{query, Graph, Row};
 
 use crate::domain::determination::Determination;
-use crate::domain::media::Image;
 use crate::domain::people::Agent;
 use crate::domain::taxon::{Species, TaxonRank, TaxonomicStatus};
 use crate::repositories::people::{agent_from_row, RETURN_AGENT_FIELDS};
@@ -95,32 +94,6 @@ impl<'a> SpeciesRepo<'a> {
             species.push(row_to_species(&row)?);
         }
         Ok((species, total))
-    }
-
-    /// Batch-load images for a set of taxa (`:Image-[:DEPICTED_IN]->:Taxon`),
-    /// grouped by `taxonId`. Backs `ImagesByTaxonIdLoader` (DES-004 §8).
-    pub async fn images_by_taxon_ids(
-        &self,
-        taxon_ids: &[String],
-    ) -> Result<HashMap<String, Vec<Image>>> {
-        let cypher = "MATCH (i:Image)-[:DEPICTED_IN]->(t:Taxon) WHERE t.taxonId IN $ids \
-             RETURN t.taxonId AS taxonId, i.mediaId AS mediaId, i.mime AS mime, \
-                    i.bytes AS bytes, i.caption AS caption";
-        let mut stream = self
-            .graph
-            .execute(query(cypher).param("ids", taxon_ids))
-            .await?;
-        let mut out: HashMap<String, Vec<Image>> = HashMap::new();
-        while let Some(row) = stream.next().await? {
-            let taxon_id: String = row.get("taxonId")?;
-            out.entry(taxon_id).or_default().push(Image {
-                media_id: row.get("mediaId")?,
-                mime: row.get("mime")?,
-                bytes: row.get("bytes")?,
-                notes: row.get("caption")?,
-            });
-        }
-        Ok(out)
     }
 
     /// Batch-load determinations for a set of taxa

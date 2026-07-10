@@ -11,24 +11,25 @@ use async_graphql::Request;
 use neo4rs::Graph;
 
 use crate::domain::determination::Determination;
-use crate::domain::media::Image;
+use crate::domain::media::Media;
 use crate::domain::people::Agent;
 use crate::domain::taxon::Species;
+use crate::repositories::media::MediaRepo;
 use crate::repositories::reference::ReferenceRepo;
 use crate::repositories::taxon::SpeciesRepo;
 
-/// Reverse loader — a taxon's images (`:Image-[:DEPICTED_IN]->:Taxon`).
+/// Reverse loader — a taxon's media (`(:Taxon)<-[:DEPICTED_IN]-(:Media)`).
 pub struct ImagesByTaxonIdLoader {
     graph: Graph,
 }
 
 impl Loader<String> for ImagesByTaxonIdLoader {
-    type Value = Vec<Image>;
+    type Value = Vec<Media>;
     type Error = Arc<anyhow::Error>;
 
     async fn load(&self, keys: &[String]) -> Result<HashMap<String, Self::Value>, Self::Error> {
-        SpeciesRepo::new(&self.graph)
-            .images_by_taxon_ids(keys)
+        MediaRepo::new(&self.graph)
+            .media_by_taxon_ids(keys)
             .await
             .map_err(Arc::new)
     }

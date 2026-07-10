@@ -6,6 +6,7 @@ use std::time::Duration;
 use bms_core::api::auth::Authenticator;
 use bms_core::auth::jwt::SessionKeys;
 use bms_core::auth::registry::ProviderRegistry;
+use bms_core::infra::CloudProvider;
 use neo4rs::Graph;
 use prometheus::Registry;
 
@@ -32,4 +33,8 @@ pub struct AppState {
     pub token_ttl: Duration,
     /// Prometheus registry backing `/metrics`; `None` when the pull endpoint is off.
     pub prometheus: Option<Registry>,
+    /// S3/MinIO media storage — presigned serving + upload (DES-008).
+    pub cloud: Arc<CloudProvider>,
+    /// Per-file image upload cap in bytes (DES-008 §Upload semantics).
+    pub media_max_upload_bytes: u64,
 }
