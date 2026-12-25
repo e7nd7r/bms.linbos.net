@@ -201,6 +201,9 @@ pub async fn upload(
 /// Load a media record by global id, or the REST error response to return:
 /// `NOT_FOUND` for a bad id / missing record, and `NO_BYTES_ON_DISK` for a
 /// record whose bytes were never stored (DES-008 §Image).
+// The error is a whole HTTP response, built at most once per request, so its
+// size doesn't matter here.
+#[allow(clippy::result_large_err)]
 async fn load(state: &AppState, id: &str) -> Result<Media, Response> {
     let media_id = id
         .strip_prefix(MEDIA_PREFIX)
